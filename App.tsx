@@ -20,7 +20,8 @@ import { TransactionList } from './components/TransactionList';
 import { Dashboard } from './components/Dashboard';
 import { SettingsPanel } from './components/SettingsPanel';
 import { GlassCard } from './components/GlassCard';
-import { LogOut, Plus, Settings, ChevronDown, Database, AlertCircle, RefreshCw } from 'lucide-react';
+import { LogOut, Plus, Settings, ChevronDown, Database, AlertCircle, RefreshCw, WifiOff } from 'lucide-react';
+import { INITIAL_CATEGORIES, DEFAULT_BUDGETS } from './constants';
 
 const App: React.FC = () => {
   // Global Data
@@ -33,6 +34,7 @@ const App: React.FC = () => {
   const [isLoading, setIsLoading] = useState(true);
   const [isSyncing, setIsSyncing] = useState(false);
   const [dbConfigured, setDbConfigured] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   
   // Session State
   const [currentUser, setCurrentUser] = useState<Member | null>(null);
@@ -53,18 +55,33 @@ const App: React.FC = () => {
   const loadData = useCallback(async (isSilent = false) => {
     if (!isSilent) setIsLoading(true);
     else setIsSyncing(true);
+    setErrorMsg(null);
 
-    const data = await fetchAllData();
-    
-    setTransactions(data.transactions);
-    setBudgets(data.budgets);
-    setCategories(data.categories);
-    setMembers(data.members);
-    
-    if (!isSilent) setIsLoading(false);
-    else setIsSyncing(false);
-
-    return data;
+    try {
+      const data = await fetchAllData();
+      
+      setTransactions(data.transactions);
+      setBudgets(data.budgets);
+      setCategories(data.categories);
+      setMembers(data.members);
+      
+      return data;
+    } catch (err: any) {
+      console.error("Load Data Failed:", err);
+      // 如果是 Supabase 错误，显示详细信息
+      setErrorMsg(err.message || "无法连接到云端数据库，请检查网络或配置。");
+      
+      // 出错时使用默认空数据，防止 Crash
+      setTransactions([]);
+      setBudgets(DEFAULT_BUDGETS);
+      setCategories(INITIAL_CATEGORIES);
+      setMembers([]);
+      
+      return null;
+    } finally {
+      if (!isSilent) setIsLoading(false);
+      else setIsSyncing(false);
+    }
   }, []);
 
   // Initialization & Realtime Subscription
@@ -73,11 +90,13 @@ const App: React.FC = () => {
     
     // Initial Load
     loadData(false).then((data) => {
-      // Auto-login last user if exists
-      const lastUserId = getLastUserId();
-      if (lastUserId && data.members.length > 0) {
-        const found = data.members.find(m => m.id === lastUserId);
-        if (found) setCurrentUser(found);
+      if (data) {
+        // Auto-login last user if exists
+        const lastUserId = getLastUserId();
+        if (lastUserId && data.members.length > 0) {
+          const found = data.members.find(m => m.id === lastUserId);
+          if (found) setCurrentUser(found);
+        }
       }
     });
 
@@ -111,6 +130,7 @@ const App: React.FC = () => {
       if (!newMembers.some(m => m.name === '荣荣')) { newMembers.push(rongUser); added = true; }
 
       if (added) {
+          // 这里我们更新本地状态，并尝试推送到云端
           setMembers(newMembers);
           // Sync new members to Cloud
           await saveMembersToCloud(newMembers);
@@ -239,6 +259,17 @@ const App: React.FC = () => {
         
         <GlassCard className="w-full max-w-sm z-10 text-center py-12 px-8 bg-white/20 backdrop-blur-xl border-white/30 shadow-2xl relative">
           
+          {/* Error Message for Connection Issues */}
+          {errorMsg && (
+            <div className="absolute -top-32 left-0 right-0 bg-red-100 text-red-800 p-3 rounded-xl text-xs mb-4 shadow-lg border border-red-200">
+                <div className="flex items-center gap-2 font-bold mb-1">
+                  <WifiOff size={16} /> 连接失败
+                </div>
+                <p className="text-left leading-relaxed">{errorMsg}</p>
+                <p className="text-left mt-2 opacity-70">请确保已在 Supabase 运行 SQL 创建表。</p>
+            </div>
+          )}
+
           {!dbConfigured && (
               <div className="absolute -top-16 left-0 right-0 bg-yellow-100 text-yellow-800 p-2 rounded-lg text-xs mb-4 flex items-center justify-center gap-2 shadow-lg">
                   <AlertCircle size={16} />
@@ -297,9 +328,9 @@ const App: React.FC = () => {
                 <span className="text-[10px] text-gray-500 uppercase tracking-wider flex items-center gap-1">
                     Family Finance 
                     {dbConfigured ? (
-                        <span className="text-green-600 flex items-center gap-0.5 ml-1" title="云同步开启">
+                        <span className={`flex items-center gap-0.5 ml-1 ${errorMsg ? 'text-red-500' : 'text-green-600'}`} title={errorMsg || "云同步开启"}>
                            <Database size={10} /> 
-                           Cloud
+                           {errorMsg ? 'Error' : 'Cloud'}
                            {isSyncing && <RefreshCw size={8} className="animate-spin ml-1"/>}
                         </span>
                     ) : (
