@@ -11,7 +11,9 @@ import {
   saveMembersToCloud,
   getLastUserId, 
   saveLastUserId,
-  subscribeToChanges
+  subscribeToChanges,
+  hasLocalData,
+  migrateLocalDataToCloud
 } from './services/storageService';
 import { isSupabaseConfigured } from './services/supabaseClient';
 
@@ -20,7 +22,7 @@ import { TransactionList } from './components/TransactionList';
 import { Dashboard } from './components/Dashboard';
 import { SettingsPanel } from './components/SettingsPanel';
 import { GlassCard } from './components/GlassCard';
-import { LogOut, Plus, Settings, ChevronDown, Database, AlertCircle, RefreshCw, WifiOff } from 'lucide-react';
+import { LogOut, Plus, Settings, ChevronDown, Database, AlertCircle, RefreshCw, WifiOff, UploadCloud, Terminal } from 'lucide-react';
 import { INITIAL_CATEGORIES, DEFAULT_BUDGETS } from './constants';
 
 const App: React.FC = () => {
@@ -36,6 +38,10 @@ const App: React.FC = () => {
   const [dbConfigured, setDbConfigured] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   
+  // Migration State
+  const [canMigrate, setCanMigrate] = useState(false);
+  const [isMigrating, setIsMigrating] = useState(false);
+
   // Session State
   const [currentUser, setCurrentUser] = useState<Member | null>(null);
   
@@ -65,13 +71,26 @@ const App: React.FC = () => {
       setCategories(data.categories);
       setMembers(data.members);
       
+      // Check for migration possibility: Cloud is empty but Local has data
+      if (data.transactions.length === 0 && hasLocalData()) {
+        setCanMigrate(true);
+      } else {
+        setCanMigrate(false);
+      }
+
       return data;
     } catch (err: any) {
       console.error("Load Data Failed:", err);
-      // 如果是 Supabase 错误，显示详细信息
-      setErrorMsg(err.message || "无法连接到云端数据库，请检查网络或配置。");
+      // Simplify the error message for display
+      let msg = err.message || "无法连接到云端数据库";
       
-      // 出错时使用默认空数据，防止 Crash
+      if (msg.includes("userId") || msg.includes("column")) {
+          msg = "数据库表结构过时，缺少 'userId' 字段。";
+      }
+      
+      setErrorMsg(msg);
+      
+      // Fallback data
       setTransactions([]);
       setBudgets(DEFAULT_BUDGETS);
       setCategories(INITIAL_CATEGORIES);
@@ -91,7 +110,6 @@ const App: React.FC = () => {
     // Initial Load
     loadData(false).then((data) => {
       if (data) {
-        // Auto-login last user if exists
         const lastUserId = getLastUserId();
         if (lastUserId && data.members.length > 0) {
           const found = data.members.find(m => m.id === lastUserId);
@@ -100,7 +118,6 @@ const App: React.FC = () => {
       }
     });
 
-    // Realtime Subscription
     const unsubscribe = subscribeToChanges(() => {
         console.log('Remote change detected, refreshing data...');
         loadData(true);
@@ -114,10 +131,8 @@ const App: React.FC = () => {
   // --- Actions ---
 
   const handleEnterLedger = async () => {
-    // Check if the selected user exists in the current members list
     let targetMember = members.find(m => m.name === selectedIdentity);
 
-    // If not found (first run or data cleared), create specific members
     if (!targetMember) {
       const hostUser: Member = { id: uuidv4(), name: '主人', role: 'admin' };
       const rongUser: Member = { id: uuidv4(), name: '荣荣', role: 'admin' };
@@ -125,18 +140,13 @@ const App: React.FC = () => {
       const newMembers = [...members];
       let added = false;
       
-      // Only add if they don't exist by name
       if (!newMembers.some(m => m.name === '主人')) { newMembers.push(hostUser); added = true; }
       if (!newMembers.some(m => m.name === '荣荣')) { newMembers.push(rongUser); added = true; }
 
       if (added) {
-          // 这里我们更新本地状态，并尝试推送到云端
           setMembers(newMembers);
-          // Sync new members to Cloud
           await saveMembersToCloud(newMembers);
       }
-
-      // Select the target again from the updated list
       targetMember = newMembers.find(m => m.name === selectedIdentity);
     }
 
@@ -155,6 +165,17 @@ const App: React.FC = () => {
     saveLastUserId(null);
   };
 
+  // Safe wrapper for async actions
+  const safeAction = async (action: () => Promise<void>) => {
+      try {
+          await action();
+          setErrorMsg(null); // Clear previous errors if success
+      } catch (err: any) {
+          console.error(err);
+          setErrorMsg(err.message);
+      }
+  };
+
   const handleAddTransaction = (newTx: Omit<Transaction, 'id' | 'userId' | 'userName'>) => {
     if (!currentUser) return;
     const tx: Transaction = {
@@ -164,18 +185,15 @@ const App: React.FC = () => {
       userName: currentUser.name
     };
     
-    // Optimistic Update: Update UI immediately
+    // Optimistic Update
     const updated = [tx, ...transactions];
     setTransactions(updated);
     
-    // Sync to Cloud
-    addTransactionToCloud(tx);
+    safeAction(async () => addTransactionToCloud(tx));
   };
 
-  // Bulk Import Handler
   const handleImportTransactions = (importedData: Omit<Transaction, 'id' | 'userId' | 'userName'>[]) => {
     if (!currentUser) return;
-    
     const newTransactions = importedData.map(item => ({
       ...item,
       id: uuidv4(),
@@ -183,22 +201,17 @@ const App: React.FC = () => {
       userName: currentUser.name
     }));
 
-    // Optimistic Update
     const updated = [...newTransactions, ...transactions];
     setTransactions(updated);
 
-    // Sync to Cloud
-    importTransactionsToCloud(newTransactions);
+    safeAction(async () => importTransactionsToCloud(newTransactions));
   };
 
   const handleDeleteTransaction = (id: string) => {
     if (confirm("确定要删除这条记录吗？")) {
-      // Optimistic Update
       const updated = transactions.filter(t => t.id !== id);
       setTransactions(updated);
-
-      // Sync to Cloud
-      deleteTransactionFromCloud(id);
+      safeAction(async () => deleteTransactionFromCloud(id));
     }
   };
 
@@ -213,29 +226,43 @@ const App: React.FC = () => {
       return c;
     });
     setCategories(updatedCategories);
-    // Sync entire category structure to Cloud
-    saveCategoriesToCloud(updatedCategories);
+    safeAction(async () => saveCategoriesToCloud(updatedCategories));
   };
 
-  // --- Settings Handlers ---
   const handleSaveBudgets = (newBudgets: Budget[]) => {
     setBudgets(newBudgets);
-    saveBudgetsToCloud(newBudgets);
+    safeAction(async () => saveBudgetsToCloud(newBudgets));
   };
 
   const handleSaveCategories = (newCats: CategoryItem[]) => {
     setCategories(newCats);
-    saveCategoriesToCloud(newCats);
+    safeAction(async () => saveCategoriesToCloud(newCats));
   };
 
   const handleSaveMembers = (newMembers: Member[]) => {
     setMembers(newMembers);
-    saveMembersToCloud(newMembers);
-    // Refresh current user info in case role/name changed
+    safeAction(async () => saveMembersToCloud(newMembers));
     const me = newMembers.find(m => m.id === currentUser?.id);
     if (me) setCurrentUser(me);
   };
 
+  const handleMigrate = async () => {
+    if (!currentUser) return;
+    if (!confirm("确定要上传本地旧数据到云端吗？这将会合并数据。")) return;
+    
+    setIsMigrating(true);
+    try {
+        const count = await migrateLocalDataToCloud(currentUser);
+        alert(`成功同步 ${count} 条记录到云端！`);
+        setCanMigrate(false); // Hide button
+        loadData(false); // Refresh
+    } catch (e: any) {
+        alert("同步失败: " + e.message);
+        setErrorMsg(e.message);
+    } finally {
+        setIsMigrating(false);
+    }
+  };
 
   // --- Render Logic ---
 
@@ -248,28 +275,53 @@ const App: React.FC = () => {
       );
   }
 
-  // 1. Login / Identity Selection Screen
+  // Helper to render SQL Fix Box
+  const renderErrorBox = () => (
+      errorMsg && (
+        <div className="fixed top-0 left-0 right-0 z-[100] p-4 flex justify-center pointer-events-none">
+            <div className="bg-red-50 border border-red-200 shadow-2xl rounded-xl p-4 max-w-2xl w-full pointer-events-auto">
+                <div className="flex items-start gap-3">
+                    <div className="bg-red-100 p-2 rounded-full text-red-600 mt-1">
+                        <AlertCircle size={20} />
+                    </div>
+                    <div className="flex-1">
+                        <h3 className="font-bold text-red-800 text-lg mb-1">数据库连接出错</h3>
+                        <p className="text-red-700 mb-3">{errorMsg}</p>
+                        
+                        {(errorMsg.includes('userId') || errorMsg.includes('column')) && (
+                            <div className="bg-white border border-red-200 rounded-lg p-3 text-xs font-mono text-gray-600 overflow-x-auto">
+                                <p className="mb-2 font-sans font-bold text-gray-700">请在 Supabase SQL Editor 中运行以下命令以修复表结构：</p>
+                                <pre className="select-all">
+{`alter table transactions add column if not exists "userId" text;
+alter table transactions add column if not exists "userName" text;
+alter table transactions add column if not exists "tags" text[];
+alter table categories add column if not exists "subTags" text[];`}
+                                </pre>
+                            </div>
+                        )}
+                        <div className="mt-3 text-right">
+                           <button onClick={() => setErrorMsg(null)} className="text-sm text-red-600 hover:text-red-800 underline">关闭提示</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+      )
+  );
+
+  // 1. Login Screen
   if (!currentUser) {
     return (
       <div 
-        className="min-h-screen flex items-center justify-center p-4 bg-cover bg-center bg-fixed"
+        className="min-h-screen flex items-center justify-center p-4 bg-cover bg-center bg-fixed relative"
         style={{ backgroundImage: `url('${BACKGROUND_IMAGE_URL}')` }}
       >
         <div className="absolute inset-0 bg-black/20 backdrop-blur-[2px]"></div>
         
+        {renderErrorBox()}
+
         <GlassCard className="w-full max-w-sm z-10 text-center py-12 px-8 bg-white/20 backdrop-blur-xl border-white/30 shadow-2xl relative">
           
-          {/* Error Message for Connection Issues */}
-          {errorMsg && (
-            <div className="absolute -top-32 left-0 right-0 bg-red-100 text-red-800 p-3 rounded-xl text-xs mb-4 shadow-lg border border-red-200">
-                <div className="flex items-center gap-2 font-bold mb-1">
-                  <WifiOff size={16} /> 连接失败
-                </div>
-                <p className="text-left leading-relaxed">{errorMsg}</p>
-                <p className="text-left mt-2 opacity-70">请确保已在 Supabase 运行 SQL 创建表。</p>
-            </div>
-          )}
-
           {!dbConfigured && (
               <div className="absolute -top-16 left-0 right-0 bg-yellow-100 text-yellow-800 p-2 rounded-lg text-xs mb-4 flex items-center justify-center gap-2 shadow-lg">
                   <AlertCircle size={16} />
@@ -317,6 +369,8 @@ const App: React.FC = () => {
     >
       <div className="absolute inset-0 bg-gray-100/40 backdrop-blur-sm fixed"></div>
       
+      {renderErrorBox()}
+
       <div className="relative z-10 container mx-auto px-4 py-6 max-w-6xl">
         {/* Header */}
         <header className="flex flex-col md:flex-row justify-between items-center mb-6 gap-4">
@@ -338,6 +392,18 @@ const App: React.FC = () => {
                     )}
                 </span>
              </div>
+
+             {/* Migration Button */}
+             {canMigrate && !errorMsg && (
+                 <button 
+                    onClick={handleMigrate}
+                    disabled={isMigrating}
+                    className="flex items-center gap-2 bg-indigo-600 text-white px-3 py-2 rounded-xl text-xs font-bold shadow-lg hover:bg-indigo-700 animate-pulse"
+                 >
+                    <UploadCloud size={14} />
+                    {isMigrating ? '上传中...' : '上传本地旧数据'}
+                 </button>
+             )}
           </div>
           
           <div className="flex flex-wrap justify-center items-center gap-3 bg-white/40 p-1.5 rounded-2xl backdrop-blur-md shadow-sm border border-white/50">
@@ -365,7 +431,6 @@ const App: React.FC = () => {
             <button 
                onClick={() => {
                  setViewMode(prev => prev === 'month' ? 'year' : 'month');
-                 // Adjust date string format when switching
                  if (viewMode === 'month') setCurrentDateStr(currentDateStr.split('-')[0]); 
                  else setCurrentDateStr(new Date().toISOString().slice(0, 7));
                }}
@@ -374,17 +439,16 @@ const App: React.FC = () => {
               {viewMode === 'month' ? '按月' : '按年'}
             </button>
 
-            {/* Settings (Host Only - '主人') */}
+            {/* Settings */}
             {currentUser.name === '主人' && (
               <>
                 <div className="h-6 w-px bg-gray-400/30"></div>
                 <button 
                   onClick={() => setShowSettings(true)}
                   className="flex items-center gap-1.5 px-3 py-1.5 text-gray-600 hover:text-indigo-600 hover:bg-white/50 rounded-lg transition-all"
-                  title="账本设置"
                 >
                   <Settings size={18} />
-                  <span className="text-sm font-medium">账本设置</span>
+                  <span className="text-sm font-medium">设置</span>
                 </button>
               </>
             )}
@@ -394,7 +458,6 @@ const App: React.FC = () => {
             <button 
               onClick={handleLogout}
               className="p-2 text-gray-600 hover:text-red-600 hover:bg-white/50 rounded-lg transition-all"
-              title="退出登录"
             >
               <LogOut size={20} />
             </button>
@@ -428,7 +491,7 @@ const App: React.FC = () => {
             />
         </div>
 
-        {/* Floating Add Button (Always Visible for logged in users) */}
+        {/* Floating Add Button */}
         <button
           onClick={() => setShowAddForm(true)}
           className="fixed bottom-8 right-8 w-16 h-16 bg-indigo-600 text-white rounded-full shadow-lg shadow-indigo-600/40 flex items-center justify-center hover:bg-indigo-700 hover:scale-110 transition-all duration-300 z-40 group"

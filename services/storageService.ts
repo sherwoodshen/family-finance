@@ -1,6 +1,7 @@
 import { INITIAL_CATEGORIES, DEFAULT_BUDGETS } from '../constants';
 import { Transaction, Budget, Member, CategoryItem } from '../types';
 import { supabase, isSupabaseConfigured } from './supabaseClient';
+import { v4 as uuidv4 } from 'uuid';
 
 // --- Helper for Local Fallback ---
 const LOCAL_KEYS = {
@@ -40,14 +41,8 @@ export const fetchAllData = async () => {
         console.log("Supabase data fetched successfully.");
 
         // Transform data (Ensure defaults if tables are empty initially)
-        // 注意：这里不再回退到 fetchLocalData，如果云端是空的，就应该显示空的（或者默认值）
-        // 这样可以确保不同设备看到的一致性
-        
         const categories = (catRes.data && catRes.data.length > 0) ? catRes.data : INITIAL_CATEGORIES;
         const budgets = (bgRes.data && bgRes.data.length > 0) ? bgRes.data : DEFAULT_BUDGETS;
-        
-        // 如果是首次运行且云端没有数据，这里会自动把默认值保存到云端吗？
-        // 暂时不自动保存，等待用户操作触发保存。
         
         return {
             transactions: txRes.data as Transaction[] || [],
@@ -58,8 +53,6 @@ export const fetchAllData = async () => {
 
     } catch (error) {
         console.error("CRITICAL: Failed to fetch data from Supabase:", error);
-        // 重要修改：如果配置了 Supabase 但请求失败（例如网络问题或表不存在），
-        // 抛出错误让 App.tsx 处理，而不是静默回退到本地数据，导致用户产生“数据已保存”的错觉。
         throw error;
     }
 };
@@ -70,6 +63,48 @@ const fetchLocalData = () => {
     const cat = JSON.parse(localStorage.getItem(LOCAL_KEYS.CATEGORIES) || JSON.stringify(INITIAL_CATEGORIES));
     const mem = JSON.parse(localStorage.getItem(LOCAL_KEYS.MEMBERS) || '[]');
     return { transactions: tx, budgets: bg, categories: cat, members: mem };
+};
+
+// --- MIGRATION UTILS ---
+
+export const hasLocalData = () => {
+    const tx = localStorage.getItem(LOCAL_KEYS.TRANSACTIONS);
+    return tx && JSON.parse(tx).length > 0;
+};
+
+export const migrateLocalDataToCloud = async (currentUser: Member) => {
+    if (!isSupabaseConfigured()) throw new Error("未连接云数据库");
+
+    const local = fetchLocalData();
+    const localTxs = local.transactions;
+
+    if (localTxs.length === 0) return 0;
+
+    // 1. Prepare transactions (add userId if missing)
+    const txsToUpload = localTxs.map((t: any) => ({
+        ...t,
+        userId: t.userId || currentUser.id, // Backfill userId
+        userName: t.userName || currentUser.name,
+        // Ensure ID exists
+        id: t.id || uuidv4()
+    }));
+
+    // 2. Upload Transactions
+    const { error: txError } = await supabase.from('transactions').upsert(txsToUpload);
+    if (txError) throw new Error(`上传账单失败: ${txError.message}`);
+
+    // 3. Upload Categories (Merge)
+    const { error: catError } = await supabase.from('categories').upsert(local.categories, { onConflict: 'id' });
+    if (catError) throw new Error(`上传分类失败: ${catError.message}`);
+
+    // 4. Upload Budgets (Merge)
+    const { error: bgError } = await supabase.from('budgets').upsert(local.budgets, { onConflict: 'category' });
+    if (bgError) throw new Error(`上传预算失败: ${bgError.message}`);
+
+    // 5. Clear local storage to prevent confusion? 
+    // No, keep it as backup for now, but maybe mark as synced.
+    
+    return txsToUpload.length;
 };
 
 // --- REALTIME SUBSCRIPTION ---
@@ -100,7 +135,8 @@ export const addTransactionToCloud = async (transaction: Transaction) => {
     const { error } = await supabase.from('transactions').insert(transaction);
     if (error) {
         console.error("Error adding transaction:", error);
-        alert(`保存失败: ${error.message}`); // 增加用户反馈
+        // Throw error so UI can catch it
+        throw error;
     }
 };
 
@@ -109,7 +145,7 @@ export const deleteTransactionFromCloud = async (id: string) => {
     const { error } = await supabase.from('transactions').delete().eq('id', id);
     if (error) {
         console.error("Error deleting transaction:", error);
-        alert(`删除失败: ${error.message}`);
+        throw error;
     }
 };
 
@@ -118,7 +154,7 @@ export const importTransactionsToCloud = async (transactions: Transaction[]) => 
     const { error } = await supabase.from('transactions').insert(transactions);
     if (error) {
         console.error("Error importing transactions:", error);
-        alert(`导入失败: ${error.message}`);
+        throw error;
     }
 };
 
@@ -126,13 +162,10 @@ export const importTransactionsToCloud = async (transactions: Transaction[]) => 
 
 export const saveBudgetsToCloud = async (budgets: Budget[]) => {
     if (!isSupabaseConfigured()) return;
-    
-    // 使用 Upsert 而不是先删后加，提高稳定性
     const { error } = await supabase.from('budgets').upsert(budgets, { onConflict: 'category' });
-    
     if (error) {
         console.error("Error saving budgets:", error);
-        alert(`保存预算失败: ${error.message}`);
+        throw error;
     }
 };
 
@@ -140,13 +173,10 @@ export const saveBudgetsToCloud = async (budgets: Budget[]) => {
 
 export const saveCategoriesToCloud = async (categories: CategoryItem[]) => {
     if (!isSupabaseConfigured()) return;
-    
-    // 使用 Upsert
     const { error } = await supabase.from('categories').upsert(categories, { onConflict: 'id' });
-    
     if (error) {
         console.error("Error saving categories:", error);
-        alert(`保存分类失败: ${error.message}`);
+        throw error;
     }
 };
 
