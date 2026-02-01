@@ -1,17 +1,32 @@
 import { GoogleGenAI } from "@google/genai";
 import { Transaction, Budget } from '../types';
 
-// Initialize the Google GenAI client with the API key from process.env.API_KEY.
-// As per coding guidelines, we assume process.env.API_KEY is pre-configured and valid.
-const ai = new GoogleGenAI({ apiKey: process.env.API_KEY });
+// --- Safe Environment Variable Retrieval ---
+// 必须显式读取 VITE_API_KEY 以便打包工具替换
+const getApiKey = () => {
+  // 1. Vite
+  if (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_API_KEY) {
+    return (import.meta as any).env.VITE_API_KEY;
+  }
+  // 2. Standard Process Env
+  if (typeof process !== 'undefined') {
+    if (process.env?.API_KEY) return process.env.API_KEY;
+    if (process.env?.REACT_APP_API_KEY) return process.env.REACT_APP_API_KEY;
+  }
+  return '';
+};
+
+const apiKey = getApiKey();
+// Initialize the Google GenAI client
+const ai = new GoogleGenAI({ apiKey: apiKey || 'placeholder' });
 
 export const getFinancialAdvice = async (
   transactions: Transaction[],
   budgets: Budget[],
   month: string
 ): Promise<string> => {
-  if (!process.env.API_KEY) {
-    return "API Key 未配置，无法获取智能建议。";
+  if (!apiKey || apiKey === 'placeholder') {
+    return "API Key 未配置，无法获取智能建议。请检查 Netlify 环境变量 VITE_API_KEY。";
   }
 
   // Filter for current month to reduce token usage and relevancy

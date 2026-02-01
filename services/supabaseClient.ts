@@ -1,33 +1,33 @@
 import { createClient } from '@supabase/supabase-js';
 
 // --- Safe Environment Variable Retrieval ---
-const getEnv = (key: string) => {
-  // 1. Try Vite (import.meta.env)
-  // Check for VITE_ prefixed keys first (standard for Vite)
-  // Cast import.meta to any to avoid TypeScript error: Property 'env' does not exist on type 'ImportMeta'
-  if (typeof import.meta !== 'undefined' && (import.meta as any).env) {
-    const viteKey = `VITE_${key}`;
-    if ((import.meta as any).env[viteKey]) return (import.meta as any).env[viteKey];
-    if ((import.meta as any).env[key]) return (import.meta as any).env[key];
-  }
+// 注意：必须显式书写 import.meta.env.VITE_XXX，Vite 打包时才能静态替换这些变量。
+// 动态拼接 (如 env[`VITE_${key}`]) 在生产环境构建中会失败。
 
-  // 2. Try Standard/CRA (process.env)
-  // Wrapped in try-catch because accessing 'process' in some browsers throws ReferenceError
-  try {
-    if (typeof process !== 'undefined' && process.env) {
-      const reactKey = `REACT_APP_${key}`;
-      if (process.env[reactKey]) return process.env[reactKey];
-      if (process.env[key]) return process.env[key];
-    }
-  } catch (e) {
-    // process is not defined, ignore
+const getSupabaseUrl = () => {
+  // 1. Vite (Production/Dev)
+  if (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_SUPABASE_URL) {
+    return (import.meta as any).env.VITE_SUPABASE_URL;
   }
-
+  // 2. Fallback (Create React App / Legacy)
+  if (typeof process !== 'undefined' && process.env?.REACT_APP_SUPABASE_URL) {
+    return process.env.REACT_APP_SUPABASE_URL;
+  }
   return '';
 };
 
-const supabaseUrl = getEnv('SUPABASE_URL');
-const supabaseKey = getEnv('SUPABASE_KEY');
+const getSupabaseKey = () => {
+  if (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_SUPABASE_KEY) {
+    return (import.meta as any).env.VITE_SUPABASE_KEY;
+  }
+  if (typeof process !== 'undefined' && process.env?.REACT_APP_SUPABASE_KEY) {
+    return process.env.REACT_APP_SUPABASE_KEY;
+  }
+  return '';
+};
+
+const supabaseUrl = getSupabaseUrl();
+const supabaseKey = getSupabaseKey();
 
 export const isSupabaseConfigured = () => {
     return !!supabaseUrl && !!supabaseKey && supabaseKey !== 'placeholder';
