@@ -6,7 +6,10 @@
     <title>M.S家庭记账本</title>
     <script>
       // 核心修复：手动定义 process.env，防止 React/SDK 代码在浏览器中运行时报错
-      window.process = { env: { NODE_ENV: 'production' } };
+      // 使用 || 避免覆盖已存在的对象（如果有）
+      window.process = window.process || {};
+      window.process.env = window.process.env || {};
+      window.process.env.NODE_ENV = 'production';
     </script>
     <script src="https://cdn.tailwindcss.com"></script>
     <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@300;400;500;700&display=swap" rel="stylesheet">
@@ -47,5 +50,7 @@
 </head>
   <body>
     <div id="root"></div>
+    <!-- 关键修复：添加 Vite 入口脚本，否则 React 代码不会执行 -->
+    <script type="module" src="/index.tsx"></script>
   </body>
 </html>
