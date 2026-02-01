@@ -1,7 +1,9 @@
 import { GoogleGenAI } from "@google/genai";
 import { Transaction, Budget } from '../types';
 
-const ai = new GoogleGenAI({ apiKey: process.env.API_KEY || '' });
+// Initialize the Google GenAI client with the API key from process.env.API_KEY.
+// As per coding guidelines, we assume process.env.API_KEY is pre-configured and valid.
+const ai = new GoogleGenAI({ apiKey: process.env.API_KEY });
 
 export const getFinancialAdvice = async (
   transactions: Transaction[],
