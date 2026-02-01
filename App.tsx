@@ -1,21 +1,26 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { v4 as uuidv4 } from 'uuid';
 import { Member, Transaction, Budget, CategoryItem, TransactionType } from './types';
-import { DEFAULT_BUDGETS } from './constants';
 import { 
-  getStoredTransactions, saveStoredTransactions, 
-  getStoredBudgets, saveStoredBudgets,
-  getStoredMembers, saveStoredMembers,
-  getStoredCategories, saveStoredCategories,
-  getLastUserId, saveLastUserId
+  fetchAllData,
+  addTransactionToCloud,
+  deleteTransactionFromCloud,
+  importTransactionsToCloud,
+  saveBudgetsToCloud,
+  saveCategoriesToCloud,
+  saveMembersToCloud,
+  getLastUserId, 
+  saveLastUserId,
+  subscribeToChanges
 } from './services/storageService';
+import { isSupabaseConfigured } from './services/supabaseClient';
 
 import { TransactionForm } from './components/TransactionForm';
 import { TransactionList } from './components/TransactionList';
 import { Dashboard } from './components/Dashboard';
 import { SettingsPanel } from './components/SettingsPanel';
 import { GlassCard } from './components/GlassCard';
-import { LogOut, Plus, Settings, Users, ChevronDown } from 'lucide-react';
+import { LogOut, Plus, Settings, ChevronDown, Database, AlertCircle, RefreshCw } from 'lucide-react';
 
 const App: React.FC = () => {
   // Global Data
@@ -23,6 +28,11 @@ const App: React.FC = () => {
   const [categories, setCategories] = useState<CategoryItem[]>([]);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [budgets, setBudgets] = useState<Budget[]>([]);
+  
+  // Loading State
+  const [isLoading, setIsLoading] = useState(true);
+  const [isSyncing, setIsSyncing] = useState(false);
+  const [dbConfigured, setDbConfigured] = useState(true);
   
   // Session State
   const [currentUser, setCurrentUser] = useState<Member | null>(null);
@@ -37,46 +47,74 @@ const App: React.FC = () => {
   const [viewMode, setViewMode] = useState<'month' | 'year'>('month');
   const [filterMemberId, setFilterMemberId] = useState<string>('all');
 
-  // Background Image URL (Matches the Fuji + Lake description)
+  // Background Image URL
   const BACKGROUND_IMAGE_URL = 'https://images.unsplash.com/photo-1490806843957-31f4c9a91c65?q=80&w=2070&auto=format&fit=crop';
 
-  // Initialization
-  useEffect(() => {
-    // Load all data
-    const loadedMembers = getStoredMembers();
-    setMembers(loadedMembers);
-    setTransactions(getStoredTransactions());
-    setBudgets(getStoredBudgets() || DEFAULT_BUDGETS);
-    setCategories(getStoredCategories());
+  const loadData = useCallback(async (isSilent = false) => {
+    if (!isSilent) setIsLoading(true);
+    else setIsSyncing(true);
 
-    // Auto-login last user if exists
-    const lastUserId = getLastUserId();
-    if (lastUserId && loadedMembers.length > 0) {
-      const found = loadedMembers.find(m => m.id === lastUserId);
-      if (found) setCurrentUser(found);
-    }
+    const data = await fetchAllData();
+    
+    setTransactions(data.transactions);
+    setBudgets(data.budgets);
+    setCategories(data.categories);
+    setMembers(data.members);
+    
+    if (!isSilent) setIsLoading(false);
+    else setIsSyncing(false);
+
+    return data;
   }, []);
+
+  // Initialization & Realtime Subscription
+  useEffect(() => {
+    setDbConfigured(isSupabaseConfigured());
+    
+    // Initial Load
+    loadData(false).then((data) => {
+      // Auto-login last user if exists
+      const lastUserId = getLastUserId();
+      if (lastUserId && data.members.length > 0) {
+        const found = data.members.find(m => m.id === lastUserId);
+        if (found) setCurrentUser(found);
+      }
+    });
+
+    // Realtime Subscription
+    const unsubscribe = subscribeToChanges(() => {
+        console.log('Remote change detected, refreshing data...');
+        loadData(true);
+    });
+
+    return () => {
+        unsubscribe();
+    };
+  }, [loadData]);
 
   // --- Actions ---
 
-  const handleEnterLedger = () => {
+  const handleEnterLedger = async () => {
     // Check if the selected user exists in the current members list
     let targetMember = members.find(m => m.name === selectedIdentity);
 
     // If not found (first run or data cleared), create specific members
-    // We ensure both '主人' and '荣荣' exist in the system for consistency
     if (!targetMember) {
       const hostUser: Member = { id: uuidv4(), name: '主人', role: 'admin' };
       const rongUser: Member = { id: uuidv4(), name: '荣荣', role: 'admin' };
       
       const newMembers = [...members];
+      let added = false;
       
       // Only add if they don't exist by name
-      if (!newMembers.some(m => m.name === '主人')) newMembers.push(hostUser);
-      if (!newMembers.some(m => m.name === '荣荣')) newMembers.push(rongUser);
+      if (!newMembers.some(m => m.name === '主人')) { newMembers.push(hostUser); added = true; }
+      if (!newMembers.some(m => m.name === '荣荣')) { newMembers.push(rongUser); added = true; }
 
-      setMembers(newMembers);
-      saveStoredMembers(newMembers);
+      if (added) {
+          setMembers(newMembers);
+          // Sync new members to Cloud
+          await saveMembersToCloud(newMembers);
+      }
 
       // Select the target again from the updated list
       targetMember = newMembers.find(m => m.name === selectedIdentity);
@@ -105,9 +143,13 @@ const App: React.FC = () => {
       userId: currentUser.id,
       userName: currentUser.name
     };
+    
+    // Optimistic Update: Update UI immediately
     const updated = [tx, ...transactions];
     setTransactions(updated);
-    saveStoredTransactions(updated);
+    
+    // Sync to Cloud
+    addTransactionToCloud(tx);
   };
 
   // Bulk Import Handler
@@ -121,16 +163,22 @@ const App: React.FC = () => {
       userName: currentUser.name
     }));
 
+    // Optimistic Update
     const updated = [...newTransactions, ...transactions];
     setTransactions(updated);
-    saveStoredTransactions(updated);
+
+    // Sync to Cloud
+    importTransactionsToCloud(newTransactions);
   };
 
   const handleDeleteTransaction = (id: string) => {
     if (confirm("确定要删除这条记录吗？")) {
+      // Optimistic Update
       const updated = transactions.filter(t => t.id !== id);
       setTransactions(updated);
-      saveStoredTransactions(updated);
+
+      // Sync to Cloud
+      deleteTransactionFromCloud(id);
     }
   };
 
@@ -145,23 +193,24 @@ const App: React.FC = () => {
       return c;
     });
     setCategories(updatedCategories);
-    saveStoredCategories(updatedCategories);
+    // Sync entire category structure to Cloud
+    saveCategoriesToCloud(updatedCategories);
   };
 
   // --- Settings Handlers ---
   const handleSaveBudgets = (newBudgets: Budget[]) => {
     setBudgets(newBudgets);
-    saveStoredBudgets(newBudgets);
+    saveBudgetsToCloud(newBudgets);
   };
 
   const handleSaveCategories = (newCats: CategoryItem[]) => {
     setCategories(newCats);
-    saveStoredCategories(newCats);
+    saveCategoriesToCloud(newCats);
   };
 
   const handleSaveMembers = (newMembers: Member[]) => {
     setMembers(newMembers);
-    saveStoredMembers(newMembers);
+    saveMembersToCloud(newMembers);
     // Refresh current user info in case role/name changed
     const me = newMembers.find(m => m.id === currentUser?.id);
     if (me) setCurrentUser(me);
@@ -169,6 +218,15 @@ const App: React.FC = () => {
 
 
   // --- Render Logic ---
+
+  if (isLoading) {
+      return (
+          <div className="min-h-screen flex flex-col items-center justify-center bg-gray-100 text-gray-500 gap-4">
+              <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-indigo-600"></div>
+              <p>正在同步云端数据...</p>
+          </div>
+      );
+  }
 
   // 1. Login / Identity Selection Screen
   if (!currentUser) {
@@ -179,7 +237,15 @@ const App: React.FC = () => {
       >
         <div className="absolute inset-0 bg-black/20 backdrop-blur-[2px]"></div>
         
-        <GlassCard className="w-full max-w-sm z-10 text-center py-12 px-8 bg-white/20 backdrop-blur-xl border-white/30 shadow-2xl">
+        <GlassCard className="w-full max-w-sm z-10 text-center py-12 px-8 bg-white/20 backdrop-blur-xl border-white/30 shadow-2xl relative">
+          
+          {!dbConfigured && (
+              <div className="absolute -top-16 left-0 right-0 bg-yellow-100 text-yellow-800 p-2 rounded-lg text-xs mb-4 flex items-center justify-center gap-2 shadow-lg">
+                  <AlertCircle size={16} />
+                  <span>未配置数据库，数据仅存储在本地</span>
+              </div>
+          )}
+
           <h1 className="text-3xl font-bold text-gray-900 mb-8 drop-shadow-md tracking-wide">M.S家庭记账本</h1>
           
           <div className="space-y-6">
@@ -228,7 +294,18 @@ const App: React.FC = () => {
                 <h1 className="text-xl font-bold text-gray-800 tracking-tight leading-none">
                   M.S家庭记账本
                 </h1>
-                <span className="text-[10px] text-gray-500 uppercase tracking-wider">Family Finance</span>
+                <span className="text-[10px] text-gray-500 uppercase tracking-wider flex items-center gap-1">
+                    Family Finance 
+                    {dbConfigured ? (
+                        <span className="text-green-600 flex items-center gap-0.5 ml-1" title="云同步开启">
+                           <Database size={10} /> 
+                           Cloud
+                           {isSyncing && <RefreshCw size={8} className="animate-spin ml-1"/>}
+                        </span>
+                    ) : (
+                        <span className="text-gray-400 ml-1">Local</span>
+                    )}
+                </span>
              </div>
           </div>
           

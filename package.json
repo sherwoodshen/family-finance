@@ -14,7 +14,9 @@
     "recharts": "^3.7.0",
     "react-dom": "^19.2.4",
     "uuid": "^13.0.0",
-    "@google/genai": "^1.38.0"
+    "@google/genai": "^1.38.0",
+    "@supabase/supabase-js": "2.39.3",
+    "xlsx": "latest"
   },
   "devDependencies": {
     "@types/node": "^22.14.0",
