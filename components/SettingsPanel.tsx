@@ -31,7 +31,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   const [localMembers, setLocalMembers] = useState<Member[]>(JSON.parse(JSON.stringify(members)));
 
   // Budget Inputs
-  const [newBudgetItemName, setNewBudgetItemName] = useState('');
+  const [selectedCategoryToAdd, setSelectedCategoryToAdd] = useState('');
 
   // Category Inputs
   const [newCatName, setNewCatName] = useState('');
@@ -45,41 +45,34 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
 
   // --- Handlers ---
 
-  const handleBudgetChange = (category: string, field: 'limit' | 'description', val: string) => {
-    const exists = localBudgets.find(b => b.category === category);
-    if (exists) {
-      setLocalBudgets(prev => prev.map(b => {
-        if (b.category === category) {
-          if (field === 'limit') return { ...b, limit: parseInt(val) || 0 };
-          if (field === 'description') return { ...b, description: val };
-        }
-        return b;
-      }));
-    } else {
-      const newBudget: Budget = { category, limit: 0, description: '' };
-      if (field === 'limit') newBudget.limit = parseInt(val) || 0;
-      if (field === 'description') newBudget.description = val;
-      setLocalBudgets(prev => [...prev, newBudget]);
-    }
+  const handleBudgetChange = (index: number, field: 'category' | 'limit' | 'description', val: string) => {
+    setLocalBudgets(prev => {
+        const newArr = [...prev];
+        const updated = { ...newArr[index] };
+        if (field === 'limit') updated.limit = parseInt(val) || 0;
+        if (field === 'description') updated.description = val;
+        if (field === 'category') updated.category = val;
+        newArr[index] = updated;
+        return newArr;
+    });
   };
 
-  const addBudgetItem = () => {
-    const name = newBudgetItemName.trim();
-    if (!name) return;
-    if (localCategories.some(c => c.name === name && c.type === 'expense')) {
-      alert('该项目已存在');
-      return;
+  const addBudgetForCategory = () => {
+    if (!selectedCategoryToAdd) return;
+    
+    // Check if budget already exists
+    if (localBudgets.some(b => b.category === selectedCategoryToAdd)) return;
+
+    const newBudget: Budget = { category: selectedCategoryToAdd, limit: 0, description: '' };
+    setLocalBudgets([...localBudgets, newBudget]);
+    setSelectedCategoryToAdd('');
+  };
+
+  const deleteBudget = (index: number) => {
+    const b = localBudgets[index];
+    if (confirm(`确定要移除 "${b.category}" 的年度预算设置吗？`)) {
+      setLocalBudgets(localBudgets.filter((_, i) => i !== index));
     }
-    const newCat: CategoryItem = {
-        id: uuidv4(),
-        name: name,
-        type: 'expense',
-        isDefault: false,
-        subTags: []
-    };
-    setLocalCategories(prev => [...prev, newCat]);
-    setLocalBudgets(prev => [...prev, { category: name, limit: 0, description: '' }]);
-    setNewBudgetItemName('');
   };
 
   const addCategory = () => {
@@ -143,28 +136,17 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
 
   // --- Export Logic ---
   const handleExport = () => {
-    // 1. Header matches import format
     const header = "日期,分类,金额,类型,备注,标签\n";
-    
-    // 2. Rows
-    // Sort by date desc
     const sorted = [...transactions].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-    
     const rows = sorted.map(t => {
        const typeStr = t.type === 'income' ? '收入' : '支出';
-       // Replace commas in fields with Chinese full-width comma to avoid breaking CSV format
        const safeCategory = t.category.replace(/,/g, '，');
        const safeDesc = (t.description || '').replace(/,/g, '，');
-       // Tags separated by space
        const safeTags = (t.tags || []).join(' '); 
-       
        return `${t.date},${safeCategory},${t.amount},${typeStr},${safeDesc},${safeTags}`;
     }).join('\n');
 
     const csvContent = header + rows;
-
-    // 3. Download
-    // Add BOM (\uFEFF) so Excel opens UTF-8 encoded CSV correctly
     const blob = new Blob(["\uFEFF" + csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
@@ -188,33 +170,26 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
     let errors = 0;
 
     lines.forEach((line, index) => {
-      // Allow comma, tab or Chinese comma as separator
       const parts = line.replace(/，/g, ',').split(/,|\t/);
-      // Clean up whitespace
       const cleanParts = parts.map(p => p.trim());
-      
-      // Basic validation: Date, Category, Amount are strictly required
       if (cleanParts.length < 3) {
-        // Skip empty lines silently
         if (cleanParts.length === 1 && cleanParts[0] === '') return;
-        return; // skip invalid line
+        return; 
       }
 
       const dateStr = cleanParts[0];
       const categoryStr = cleanParts[1];
       const amountStr = cleanParts[2];
-      const typeStr = cleanParts[3] || '支出'; // default to expense
-      const descStr = cleanParts[4] || categoryStr; // default desc to category
+      const typeStr = cleanParts[3] || '支出';
+      const descStr = cleanParts[4] || categoryStr; 
       const tagStr = cleanParts[5] || '';
 
-      // Validate Amount
       const amount = parseFloat(amountStr);
       if (isNaN(amount)) {
         errors++;
         return;
       }
 
-      // Determine Type
       let type: TransactionType = 'expense';
       if (['收入', 'income', '+', 'in'].some(k => typeStr.toLowerCase().includes(k))) {
         type = 'income';
@@ -223,7 +198,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
       parsed.push({
         date: dateStr,
         category: categoryStr,
-        amount: Math.abs(amount), // ensure positive
+        amount: Math.abs(amount), 
         type: type,
         description: descStr,
         tags: tagStr ? tagStr.split(' ').filter(t => t) : []
@@ -273,50 +248,81 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
           {/* BUDGETS TAB */}
           {activeTab === 'budgets' && (
             <div className="space-y-3">
-              <p className="text-sm text-gray-500 mb-2">设置年度预算及执行说明。</p>
+              <p className="text-sm text-gray-500 mb-2">管理年度预算项目。未设置预算的分类不会显示在首页预算卡片中。</p>
               
               {/* Add New Budget Item */}
               <div className="flex gap-2 p-3 bg-indigo-50/50 rounded-xl border border-indigo-100 items-center mb-4">
-                 <input 
-                    type="text" 
-                    placeholder="添加新支出项目 (如: 宠物)" 
-                    value={newBudgetItemName}
-                    onChange={(e) => setNewBudgetItemName(e.target.value)}
-                    onKeyDown={(e) => e.key === 'Enter' && addBudgetItem()}
+                 <select
+                    value={selectedCategoryToAdd}
+                    onChange={(e) => setSelectedCategoryToAdd(e.target.value)}
                     className="flex-1 px-3 py-1.5 bg-white border border-gray-200 rounded-lg outline-none text-sm"
-                 />
-                 <button onClick={addBudgetItem} className="p-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 transition-colors">
+                 >
+                    <option value="">选择已有分类添加预算...</option>
+                    {localCategories
+                        .filter(c => c.type === 'expense' && !localBudgets.some(b => b.category === c.name))
+                        .map(c => (
+                            <option key={c.id} value={c.name}>{c.name}</option>
+                        ))
+                    }
+                 </select>
+                 <button 
+                    onClick={addBudgetForCategory}
+                    disabled={!selectedCategoryToAdd}
+                    className="p-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed shadow-sm"
+                    title="添加预算"
+                 >
                     <Plus size={16} />
                  </button>
               </div>
 
-              {localCategories.filter(c => c.type === 'expense').map((cat) => {
-                const budget = localBudgets.find(b => b.category === cat.name);
-                return (
-                  <div key={cat.id} className="p-3 bg-white border border-gray-100 rounded-xl flex flex-col gap-2">
-                    <div className="flex items-center justify-between">
-                        <span className="font-medium text-gray-700">{cat.name}</span>
-                        <div className="flex items-center gap-2">
+              {localBudgets.map((budget, index) => (
+                  <div key={index} className="p-3 bg-white border border-gray-100 rounded-xl flex flex-col gap-2 group hover:shadow-sm transition-shadow">
+                    <div className="flex items-center justify-between gap-3">
+                        {/* Editable Name Input */}
+                        <div className="flex-1 min-w-0">
+                           <input
+                              type="text"
+                              value={budget.category}
+                              onChange={(e) => handleBudgetChange(index, 'category', e.target.value)}
+                              className="w-full font-medium text-gray-700 bg-transparent border-b border-transparent hover:border-gray-200 focus:border-indigo-300 outline-none transition-colors"
+                              placeholder="分类名称"
+                           />
+                        </div>
+                        
+                        <div className="flex items-center gap-2 shrink-0">
                             <span className="text-gray-400 text-sm">¥</span>
                             <input
                                 type="number"
                                 placeholder="0"
-                                value={budget?.limit || ''}
-                                onChange={(e) => handleBudgetChange(cat.name, 'limit', e.target.value)}
-                                className="w-28 px-3 py-1 bg-gray-50 border border-gray-200 rounded-lg focus:ring-2 focus:ring-indigo-300 outline-none text-right font-mono"
+                                value={budget.limit}
+                                onChange={(e) => handleBudgetChange(index, 'limit', e.target.value)}
+                                className="w-24 sm:w-28 px-2 py-1 bg-gray-50 border border-gray-200 rounded-lg focus:ring-2 focus:ring-indigo-300 outline-none text-right font-mono text-sm"
                             />
+                            <button 
+                                onClick={() => deleteBudget(index)} 
+                                className="p-1.5 text-gray-400 hover:text-red-500 hover:bg-red-50 rounded-lg transition-all"
+                                title="删除此预算项目"
+                            >
+                                <Trash2 size={16} />
+                            </button>
                         </div>
                     </div>
                     <input
                         type="text"
                         placeholder="添加预算执行说明..."
-                        value={budget?.description || ''}
-                        onChange={(e) => handleBudgetChange(cat.name, 'description', e.target.value)}
+                        value={budget.description || ''}
+                        onChange={(e) => handleBudgetChange(index, 'description', e.target.value)}
                         className="w-full px-2 py-1 text-xs text-gray-500 bg-gray-50/50 border-b border-transparent hover:border-gray-200 focus:border-indigo-300 outline-none transition-colors rounded"
                     />
                   </div>
-                );
-              })}
+              ))}
+              
+              {localBudgets.length === 0 && (
+                  <div className="text-center py-8 text-gray-400 border-2 border-dashed border-gray-100 rounded-xl">
+                      <p>暂无预算项目</p>
+                      <p className="text-xs mt-1">请从上方下拉框选择分类添加</p>
+                  </div>
+              )}
             </div>
           )}
 
@@ -521,22 +527,20 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                                     <th className="px-3 py-2">日期</th>
                                     <th className="px-3 py-2">分类</th>
                                     <th className="px-3 py-2 text-right">金额</th>
-                                    <th className="px-3 py-2 text-center">类型</th>
+                                    <th className="px-3 py-2">类型</th>
                                     <th className="px-3 py-2">备注</th>
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-gray-100">
-                                {parsedImportData.map((item, idx) => (
-                                    <tr key={idx} className="hover:bg-gray-50/50">
-                                        <td className="px-3 py-2 text-gray-600 whitespace-nowrap">{item.date}</td>
-                                        <td className="px-3 py-2 text-gray-800">{item.category}</td>
-                                        <td className="px-3 py-2 text-right font-mono">{item.amount}</td>
-                                        <td className="px-3 py-2 text-center">
-                                            <span className={`text-xs px-1.5 py-0.5 rounded ${item.type === 'income' ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700'}`}>
-                                                {item.type === 'income' ? '收入' : '支出'}
-                                            </span>
+                                {parsedImportData.map((t, i) => (
+                                    <tr key={i} className="hover:bg-gray-50">
+                                        <td className="px-3 py-2 font-mono text-gray-600">{t.date}</td>
+                                        <td className="px-3 py-2">{t.category}</td>
+                                        <td className="px-3 py-2 text-right font-medium">{t.amount}</td>
+                                        <td className={`px-3 py-2 ${t.type === 'income' ? 'text-green-600' : 'text-red-600'}`}>
+                                            {t.type === 'income' ? '收入' : '支出'}
                                         </td>
-                                        <td className="px-3 py-2 text-gray-500 truncate max-w-[150px]">{item.description}</td>
+                                        <td className="px-3 py-2 text-gray-500 truncate max-w-[150px]">{t.description}</td>
                                     </tr>
                                 ))}
                             </tbody>
@@ -550,38 +554,31 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
         </div>
 
         {/* Footer Actions */}
-        <div className="pt-4 border-t border-gray-200 flex justify-end gap-3 mt-2">
-          <button
-            onClick={onClose}
-            className="px-5 py-2 text-gray-600 hover:bg-gray-100 rounded-xl font-medium transition-colors"
-          >
-            取消
-          </button>
-          
-          {activeTab === 'data' ? (
-             activeStep === 'input' ? (
-                <button
-                    onClick={parseImportText}
-                    className="px-6 py-2 bg-indigo-600 text-white rounded-xl font-medium hover:bg-indigo-700 transition-colors shadow-lg shadow-indigo-500/30 flex items-center gap-2"
-                >
-                    下一步
-                </button>
-             ) : (
-                <button
-                    onClick={confirmImport}
-                    className="px-6 py-2 bg-green-600 text-white rounded-xl font-medium hover:bg-green-700 transition-colors shadow-lg shadow-green-500/30 flex items-center gap-2"
-                >
-                    <CheckCircle size={18} /> 确认导入
-                </button>
-             )
-          ) : (
-            <button
-                onClick={handleSaveAll}
-                className="px-6 py-2 bg-indigo-600 text-white rounded-xl font-medium hover:bg-indigo-700 transition-colors shadow-lg shadow-indigo-500/30 flex items-center gap-2"
-            >
-                <Save size={18} /> 保存更改
-            </button>
-          )}
+        <div className="pt-4 mt-2 border-t border-gray-200 flex justify-end gap-3 shrink-0">
+           <button
+             onClick={onClose}
+             className="px-5 py-2.5 text-gray-600 font-medium hover:bg-gray-100 rounded-xl transition-colors"
+           >
+             取消
+           </button>
+           
+           {(activeTab === 'data' && activeStep === 'preview') ? (
+             <button
+               onClick={confirmImport}
+               className="px-6 py-2.5 bg-indigo-600 text-white rounded-xl font-medium hover:bg-indigo-700 transition-colors shadow-lg shadow-indigo-200 flex items-center gap-2"
+             >
+               <CheckCircle size={18} />
+               确认导入
+             </button>
+           ) : (activeTab !== 'data') ? (
+             <button
+               onClick={handleSaveAll}
+               className="px-6 py-2.5 bg-indigo-600 text-white rounded-xl font-medium hover:bg-indigo-700 transition-colors shadow-lg shadow-indigo-200 flex items-center gap-2"
+             >
+               <Save size={18} />
+               保存更改
+             </button>
+           ) : null}
         </div>
 
       </GlassCard>

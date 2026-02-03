@@ -5,12 +5,13 @@ import {
   Trash2, ShoppingCart, Coffee, Home, Bus, HeartPulse, GraduationCap, 
   Gamepad2, Briefcase, PlusCircle, HelpCircle, User, Hash,
   Shirt, Utensils, Plane, Gem, ShoppingBasket, Sparkles, Dumbbell, 
-  Package, Car, Zap, Smartphone, Scissors, Gift, Calendar
+  Package, Car, Zap, Smartphone, Scissors, Gift, Calendar, Pencil, Wallet
 } from 'lucide-react';
 
 interface TransactionListProps {
   transactions: Transaction[];
   onDelete: (id: string) => void;
+  onEdit: (transaction: Transaction) => void;
   canEdit: boolean;
 }
 
@@ -33,6 +34,8 @@ const getCategoryIcon = (category: string) => {
   if (category === '理发') return <Scissors size={18} />;
   if (category === '送礼') return <Gift size={18} />;
   if (category === '固定支出') return <Calendar size={18} />;
+  if (category === '家庭聚餐') return <Utensils size={18} />;
+  if (category.includes('私房钱')) return <Wallet size={18} />;
   
   // Income
   if (category.includes('工资') || category.includes('薪')) return <Briefcase size={18} />;
@@ -50,7 +53,7 @@ const getCategoryIcon = (category: string) => {
   return <HelpCircle size={18} />;
 };
 
-export const TransactionList: React.FC<TransactionListProps> = ({ transactions, onDelete, canEdit }) => {
+export const TransactionList: React.FC<TransactionListProps> = ({ transactions, onDelete, onEdit, canEdit }) => {
   // Show only last 20 transactions
   const displayList = [...transactions].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()).slice(0, 20);
 
@@ -103,13 +106,22 @@ export const TransactionList: React.FC<TransactionListProps> = ({ transactions, 
                   {t.type === 'income' ? '+' : '-'} {t.amount.toFixed(2)}
                 </span>
                 {canEdit && (
-                  <button 
-                    onClick={() => onDelete(t.id)}
-                    className="p-2 text-gray-400 hover:text-red-500 hover:bg-red-50 rounded-full transition-all"
-                    title="删除"
-                  >
-                    <Trash2 size={16} />
-                  </button>
+                  <div className="flex items-center gap-1">
+                     <button 
+                        onClick={() => onEdit(t)}
+                        className="p-2 text-gray-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-full transition-all"
+                        title="编辑"
+                      >
+                        <Pencil size={16} />
+                      </button>
+                      <button 
+                        onClick={() => onDelete(t.id)}
+                        className="p-2 text-gray-400 hover:text-red-500 hover:bg-red-50 rounded-full transition-all"
+                        title="删除"
+                      >
+                        <Trash2 size={16} />
+                      </button>
+                  </div>
                 )}
               </div>
             </div>

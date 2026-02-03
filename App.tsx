@@ -4,6 +4,7 @@ import { Member, Transaction, Budget, CategoryItem, TransactionType } from './ty
 import { 
   fetchAllData,
   addTransactionToCloud,
+  updateTransactionInCloud,
   deleteTransactionFromCloud,
   importTransactionsToCloud,
   saveBudgetsToCloud,
@@ -50,6 +51,7 @@ const App: React.FC = () => {
 
   // View State
   const [showAddForm, setShowAddForm] = useState(false);
+  const [editingTransaction, setEditingTransaction] = useState<Transaction | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const [currentDateStr, setCurrentDateStr] = useState(new Date().toISOString().slice(0, 7)); // YYYY-MM
   const [viewMode, setViewMode] = useState<'month' | 'year'>('month');
@@ -176,20 +178,43 @@ const App: React.FC = () => {
       }
   };
 
-  const handleAddTransaction = (newTx: Omit<Transaction, 'id' | 'userId' | 'userName'>) => {
+  const handleSaveTransaction = (formData: Omit<Transaction, 'id' | 'userId' | 'userName'>) => {
     if (!currentUser) return;
-    const tx: Transaction = {
-      ...newTx,
-      id: uuidv4(),
-      userId: currentUser.id,
-      userName: currentUser.name
-    };
-    
-    // Optimistic Update
-    const updated = [tx, ...transactions];
-    setTransactions(updated);
-    
-    safeAction(async () => addTransactionToCloud(tx));
+
+    if (editingTransaction) {
+        // UPDATE Existing
+        const updatedTx: Transaction = {
+            ...editingTransaction,
+            ...formData,
+            // Keep original user details for now, or could update to current editor
+            // userName: currentUser.name 
+        };
+        
+        // Optimistic
+        setTransactions(prev => prev.map(t => t.id === updatedTx.id ? updatedTx : t));
+        
+        safeAction(async () => updateTransactionInCloud(updatedTx));
+        setEditingTransaction(null);
+    } else {
+        // CREATE New
+        const tx: Transaction = {
+            ...formData,
+            id: uuidv4(),
+            userId: currentUser.id,
+            userName: currentUser.name
+        };
+        
+        // Optimistic Update
+        const updated = [tx, ...transactions];
+        setTransactions(updated);
+        
+        safeAction(async () => addTransactionToCloud(tx));
+    }
+  };
+
+  const handleEditTransaction = (transaction: Transaction) => {
+      setEditingTransaction(transaction);
+      setShowAddForm(true);
   };
 
   const handleImportTransactions = (importedData: Omit<Transaction, 'id' | 'userId' | 'userName'>[]) => {
@@ -487,13 +512,17 @@ alter table categories add column if not exists "subTags" text[];`}
                  return dateMatch && memberMatch;
               })} 
               onDelete={handleDeleteTransaction}
+              onEdit={handleEditTransaction}
               canEdit={true}
             />
         </div>
 
         {/* Floating Add Button */}
         <button
-          onClick={() => setShowAddForm(true)}
+          onClick={() => {
+              setEditingTransaction(null);
+              setShowAddForm(true);
+          }}
           className="fixed bottom-8 right-8 w-16 h-16 bg-indigo-600 text-white rounded-full shadow-lg shadow-indigo-600/40 flex items-center justify-center hover:bg-indigo-700 hover:scale-110 transition-all duration-300 z-40 group"
         >
           <Plus size={32} />
@@ -506,9 +535,13 @@ alter table categories add column if not exists "subTags" text[];`}
         {showAddForm && (
           <TransactionForm 
             categories={categories}
-            onAdd={handleAddTransaction} 
+            initialData={editingTransaction || undefined}
+            onSubmit={handleSaveTransaction} 
             onAddCategoryTag={handleAddCategoryTag}
-            onClose={() => setShowAddForm(false)} 
+            onClose={() => {
+                setShowAddForm(false);
+                setEditingTransaction(null);
+            }} 
           />
         )}
 

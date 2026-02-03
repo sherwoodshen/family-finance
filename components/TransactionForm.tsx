@@ -5,30 +5,42 @@ import { GlassCard } from './GlassCard';
 
 interface TransactionFormProps {
   categories: CategoryItem[];
-  onAdd: (transaction: Omit<Transaction, 'id' | 'userId' | 'userName'>) => void;
+  initialData?: Transaction;
+  onSubmit: (transaction: Omit<Transaction, 'id' | 'userId' | 'userName'>) => void;
   onAddCategoryTag: (category: string, type: TransactionType, tag: string) => void;
   onClose: () => void;
 }
 
-export const TransactionForm: React.FC<TransactionFormProps> = ({ categories, onAdd, onAddCategoryTag, onClose }) => {
-  const [type, setType] = useState<TransactionType>('expense');
-  const [amount, setAmount] = useState('');
-  const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
+export const TransactionForm: React.FC<TransactionFormProps> = ({ categories, initialData, onSubmit, onAddCategoryTag, onClose }) => {
+  const [type, setType] = useState<TransactionType>(initialData?.type || 'expense');
+  const [amount, setAmount] = useState(initialData?.amount.toString() || '');
+  const [date, setDate] = useState(initialData?.date || new Date().toISOString().split('T')[0]);
   
   // Filter categories based on type
   const availableCategories = categories.filter(c => c.type === type);
   
-  const [category, setCategory] = useState(availableCategories.length > 0 ? availableCategories[0].name : '');
-  const [description, setDescription] = useState('');
+  const [category, setCategory] = useState(() => {
+    if (initialData && initialData.type === type) return initialData.category;
+    return availableCategories.length > 0 ? availableCategories[0].name : '';
+  });
+  
+  const [description, setDescription] = useState(initialData?.description || '');
   
   // Tags logic
   const [currentTag, setCurrentTag] = useState('');
-  const [tags, setTags] = useState<string[]>([]);
+  const [tags, setTags] = useState<string[]>(initialData?.tags || []);
 
   // Update category when type changes
   React.useEffect(() => {
     const cats = categories.filter(c => c.type === type);
-    if (cats.length > 0) setCategory(cats[0].name);
+    if (cats.length > 0) {
+        // If current category is not valid for this type, default to first available
+        if (!cats.some(c => c.name === category)) {
+            setCategory(cats[0].name);
+        }
+    } else {
+        setCategory('');
+    }
   }, [type, categories]);
 
   // Find current category object to access its subTags
@@ -55,7 +67,7 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({ categories, on
     e.preventDefault();
     if (!amount || isNaN(Number(amount))) return;
 
-    onAdd({
+    onSubmit({
       date,
       amount: Number(amount),
       type,
@@ -66,9 +78,11 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({ categories, on
     onClose();
   };
 
+  const title = initialData ? "编辑账目" : "记一笔";
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 backdrop-blur-sm p-4">
-      <GlassCard className="w-full max-w-md bg-white/80" title="记一笔">
+      <GlassCard className="w-full max-w-md bg-white/80" title={title}>
         <form onSubmit={handleSubmit} className="space-y-4">
           {/* Type Toggle */}
           <div className="flex bg-gray-100/50 p-1 rounded-xl">
@@ -203,7 +217,7 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({ categories, on
               type="submit"
               className="flex-1 py-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-medium transition-colors shadow-lg shadow-indigo-500/30"
             >
-              保存
+              {initialData ? '更新' : '保存'}
             </button>
           </div>
         </form>

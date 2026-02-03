@@ -155,6 +155,15 @@ export const Dashboard: React.FC<DashboardProps> = ({
     }).sort((a, b) => (b.spent / b.limit) - (a.spent / a.limit)); 
   }, [transactions, budgets, currentDateStr]);
 
+  // 7. Total Budget Stats
+  const totalBudgetStats = useMemo(() => {
+    const totalLimit = budgetSummary.reduce((sum, item) => sum + item.limit, 0);
+    const totalSpent = budgetSummary.reduce((sum, item) => sum + item.spent, 0);
+    const percentage = totalLimit > 0 ? (totalSpent / totalLimit) * 100 : 0;
+    
+    return { totalLimit, totalSpent, percentage };
+  }, [budgetSummary]);
+
   return (
     <div className="space-y-6 mb-8">
       {/* 1. Key Metrics */}
@@ -328,7 +337,40 @@ export const Dashboard: React.FC<DashboardProps> = ({
       </div>
 
       {/* 3. Budget Progress */}
-      <GlassCard title="年度预算执行 (全家)" className="overflow-hidden">
+      <GlassCard 
+        title="年度预算执行 (全家)" 
+        className="overflow-hidden"
+        action={
+            <div className="flex flex-col items-end">
+                <div className="text-sm font-bold text-indigo-900 font-mono">
+                   ¥{totalBudgetStats.totalSpent.toFixed(0)} 
+                   <span className="text-gray-400 font-normal mx-1">/</span> 
+                   ¥{totalBudgetStats.totalLimit.toFixed(0)}
+                </div>
+            </div>
+        }
+      >
+         {/* Total Progress Bar */}
+         <div className="mb-6">
+            <div className="h-4 bg-gray-100 rounded-full overflow-hidden border border-gray-200 shadow-inner relative">
+                <div 
+                  className={`h-full rounded-full transition-all duration-1000 flex items-center justify-end pr-2 text-[10px] text-white font-bold shadow-sm ${
+                    totalBudgetStats.totalSpent > totalBudgetStats.totalLimit 
+                        ? 'bg-gradient-to-r from-red-500 to-red-600' 
+                        : 'bg-gradient-to-r from-blue-400 to-indigo-500'
+                  }`}
+                  style={{ width: `${Math.min(100, totalBudgetStats.percentage)}%` }}
+                >
+                   {totalBudgetStats.percentage.toFixed(1)}%
+                </div>
+            </div>
+            <div className="flex justify-between mt-1 text-xs text-gray-400 px-1">
+                <span>0%</span>
+                <span>{totalBudgetStats.totalSpent > totalBudgetStats.totalLimit ? '已超支' : '总体进度'}</span>
+                <span>100%</span>
+            </div>
+         </div>
+
          <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-6 max-h-[300px] overflow-y-auto pr-2">
             {budgetSummary.map((item) => {
               const percentage = Math.min(100, (item.spent / item.limit) * 100);

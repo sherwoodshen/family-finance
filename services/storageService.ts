@@ -140,6 +140,15 @@ export const addTransactionToCloud = async (transaction: Transaction) => {
     }
 };
 
+export const updateTransactionInCloud = async (transaction: Transaction) => {
+    if (!isSupabaseConfigured()) return;
+    const { error } = await supabase.from('transactions').update(transaction).eq('id', transaction.id);
+    if (error) {
+        console.error("Error updating transaction:", error);
+        throw error;
+    }
+};
+
 export const deleteTransactionFromCloud = async (id: string) => {
     if (!isSupabaseConfigured()) return;
     const { error } = await supabase.from('transactions').delete().eq('id', id);
@@ -165,7 +174,7 @@ export const saveBudgetsToCloud = async (budgets: Budget[]) => {
     const { error } = await supabase.from('budgets').upsert(budgets, { onConflict: 'category' });
     if (error) {
         console.error("Error saving budgets:", error);
-        throw error;
+        throw error; // Critical fix: pass error to UI
     }
 };
 
@@ -176,7 +185,7 @@ export const saveCategoriesToCloud = async (categories: CategoryItem[]) => {
     const { error } = await supabase.from('categories').upsert(categories, { onConflict: 'id' });
     if (error) {
         console.error("Error saving categories:", error);
-        throw error;
+        throw error; // Critical fix: pass error to UI
     }
 };
 
@@ -185,7 +194,10 @@ export const saveCategoriesToCloud = async (categories: CategoryItem[]) => {
 export const saveMembersToCloud = async (members: Member[]) => {
     if (!isSupabaseConfigured()) return;
     const { error } = await supabase.from('members').upsert(members, { onConflict: 'id' });
-    if (error) console.error("Error saving members:", error);
+    if (error) {
+        console.error("Error saving members:", error);
+        throw error; // Critical fix: pass error to UI
+    }
 };
 
 // --- SESSION (Keep Local) ---

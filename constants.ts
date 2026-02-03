@@ -4,7 +4,7 @@ export const DEFAULT_EXPENSE_CATEGORIES: string[] = [
   '服装', '外食餐饮', '生活娱乐', '奢侈品', '旅游出行', 
   '日常饮食', '美容护肤', '体育运动', '生活杂物', 'tesla', 
   '生活缴费', '交通费', 'app会员', '咖啡豆', '理发', 
-  '送礼', '固定支出'
+  '送礼', '固定支出', '主人私房钱', '荣荣私房钱', '家庭聚餐'
 ];
 
 export const DEFAULT_INCOME_CATEGORIES: string[] = [
@@ -25,7 +25,8 @@ const CATEGORY_DEFAULT_TAGS: Record<string, string[]> = {
   '服装': ['主人', '荣荣'],
   '奢侈品': ['首饰', '包包'],
   '旅游出行': ['交通', '住宿', '饮食', '娱乐项目'],
-  '送礼': ['父母', '其他亲戚']
+  '送礼': ['父母', '其他亲戚'],
+  '家庭聚餐': []
 };
 
 // Initial seed data for categories
@@ -131,6 +132,16 @@ export const DEFAULT_BUDGETS: Budget[] = [
     category: '固定支出', 
     limit: 4476, 
     description: '物业费2580元、车位管理费960元、icloud68*12月、特斯拉媒体费10*12月' 
+  },
+  { 
+    category: '主人私房钱', 
+    limit: 5000, 
+    description: '主人个人自由支配资金' 
+  },
+  { 
+    category: '荣荣私房钱', 
+    limit: 5000, 
+    description: '荣荣个人自由支配资金' 
   },
 ];
 
