@@ -54,17 +54,17 @@ const getCategoryIcon = (category: string) => {
 };
 
 export const TransactionList: React.FC<TransactionListProps> = ({ transactions, onDelete, onEdit, canEdit }) => {
-  // Show only last 20 transactions
-  const displayList = [...transactions].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()).slice(0, 20);
+  // Show all filtered transactions sorted by date
+  const displayList = [...transactions].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
 
   return (
-    <GlassCard title="近期明细" className="h-full">
+    <GlassCard title="收支明细" className="h-full">
       {displayList.length === 0 ? (
         <div className="text-center py-10 text-gray-500">
           <p>暂无记录</p>
         </div>
       ) : (
-        <div className="space-y-3">
+        <div className="space-y-3 max-h-[600px] overflow-y-auto pr-2 custom-scrollbar">
           {displayList.map((t) => (
             <div key={t.id} className="group flex flex-col sm:flex-row sm:items-center justify-between p-3 rounded-xl hover:bg-white/40 transition-colors border border-transparent hover:border-white/30 gap-3">
               
