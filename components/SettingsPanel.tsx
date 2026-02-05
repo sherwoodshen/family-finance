@@ -1,8 +1,6 @@
-
 import React, { useState } from 'react';
 import { Budget, CategoryItem, Member, Role, Transaction, TransactionType } from '../types';
 import { GlassCard } from './GlassCard';
-// Fix: Add AlertCircle to the imports from lucide-react
 import { Save, Plus, Trash2, Search, X, FileText, CheckCircle, AlertTriangle, Download, Database, Copy, AlertCircle } from 'lucide-react';
 import { v4 as uuidv4 } from 'uuid';
 
@@ -27,39 +25,34 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<Tab>('budgets');
 
-  // Local state for edits
   const [localBudgets, setLocalBudgets] = useState<Budget[]>(JSON.parse(JSON.stringify(budgets)));
   const [localCategories, setLocalCategories] = useState<CategoryItem[]>(JSON.parse(JSON.stringify(categories)));
   const [localMembers, setLocalMembers] = useState<Member[]>(JSON.parse(JSON.stringify(members)));
 
-  // Budget Inputs
   const [selectedCategoryToAdd, setSelectedCategoryToAdd] = useState('');
-
-  // Category Inputs
   const [newCatName, setNewCatName] = useState('');
   const [activeCategoryType, setActiveCategoryType] = useState<'expense' | 'income'>('expense');
 
-  // Import State
-  const [importText, setImportText] = useState('');
-  const [parsedImportData, setParsedImportData] = useState<Omit<Transaction, 'id' | 'userId' | 'userName'>[]>([]);
-  const [importError, setImportError] = useState('');
-  const [activeStep, setActiveStep] = useState<'input' | 'preview'>('input');
+  // Updated SQL to be more robust for existing tables
+  const SQL_CODE = `-- 【修复标签无法保存】请在 Supabase SQL Editor 中运行：
 
-  // SQL for DB Setup
-  const SQL_CODE = `-- 复制并在 Supabase SQL Editor 中运行以下代码以初始化表结构
--- 1. 更新分类表支持标签
-ALTER TABLE categories ADD COLUMN IF NOT EXISTS "subTags" text[] DEFAULT '{}'::text[];
-ALTER TABLE categories ADD COLUMN IF NOT EXISTS "isDefault" boolean DEFAULT false;
+-- 1. 为现有分类表添加标签支持 (核心修复)
+ALTER TABLE categories ADD COLUMN IF NOT EXISTS "subTags" TEXT[] DEFAULT '{}'::TEXT[];
+ALTER TABLE categories ADD COLUMN IF NOT EXISTS "isDefault" BOOLEAN DEFAULT false;
 
--- 2. 更新账单表支持标签和成员
-ALTER TABLE transactions ADD COLUMN IF NOT EXISTS "tags" text[] DEFAULT '{}'::text[];
-ALTER TABLE transactions ADD COLUMN IF NOT EXISTS "userId" text;
-ALTER TABLE transactions ADD COLUMN IF NOT EXISTS "userName" text;
+-- 2. 为账单表添加标签和成员支持
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS "tags" TEXT[] DEFAULT '{}'::TEXT[];
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS "userId" TEXT;
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS "userName" TEXT;
 
--- 3. 确保预算表结构正确
-ALTER TABLE budgets ADD COLUMN IF NOT EXISTS "description" text;`;
+-- 3. 开启公共访问权限 (防止 403 错误)
+ALTER TABLE categories ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "Public Access Categories" ON categories;
+CREATE POLICY "Public Access Categories" ON categories FOR ALL USING (true) WITH CHECK (true);
 
-  // --- Handlers ---
+ALTER TABLE transactions ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "Public Access Transactions" ON transactions;
+CREATE POLICY "Public Access Transactions" ON transactions FOR ALL USING (true) WITH CHECK (true);`;
 
   const handleBudgetChange = (index: number, field: 'category' | 'limit' | 'description', val: string) => {
     setLocalBudgets(prev => {
@@ -142,29 +135,24 @@ ALTER TABLE budgets ADD COLUMN IF NOT EXISTS "description" text;`;
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 backdrop-blur-sm p-4">
       <GlassCard className="w-full max-w-3xl max-h-[90vh] flex flex-col bg-white/95" title="账本设置">
         
-        {/* Tabs */}
         <div className="flex gap-2 mb-4 border-b border-gray-200 pb-1 overflow-x-auto">
-          <button onClick={() => setActiveTab('budgets')} className={`px-4 py-2 rounded-t-lg font-medium transition-colors whitespace-nowrap ${activeTab === 'budgets' ? 'bg-indigo-100 text-indigo-700 border-b-2 border-indigo-600' : 'text-gray-500 hover:bg-gray-100'}`}>
-            年度预算
-          </button>
-          <button onClick={() => setActiveTab('categories')} className={`px-4 py-2 rounded-t-lg font-medium transition-colors whitespace-nowrap ${activeTab === 'categories' ? 'bg-indigo-100 text-indigo-700 border-b-2 border-indigo-600' : 'text-gray-500 hover:bg-gray-100'}`}>
-            分类管理
-          </button>
-          <button onClick={() => setActiveTab('members')} className={`px-4 py-2 rounded-t-lg font-medium transition-colors whitespace-nowrap ${activeTab === 'members' ? 'bg-indigo-100 text-indigo-700 border-b-2 border-indigo-600' : 'text-gray-500 hover:bg-gray-100'}`}>
-            成员协作
-          </button>
-          <button onClick={() => setActiveTab('data')} className={`px-4 py-2 rounded-t-lg font-medium transition-colors whitespace-nowrap ${activeTab === 'data' ? 'bg-indigo-100 text-indigo-700 border-b-2 border-indigo-600' : 'text-gray-500 hover:bg-gray-100'}`}>
-            数据管理
-          </button>
-          <button onClick={() => setActiveTab('db')} className={`px-4 py-2 rounded-t-lg font-medium transition-colors whitespace-nowrap ${activeTab === 'db' ? 'bg-orange-100 text-orange-700 border-b-2 border-orange-600' : 'text-gray-500 hover:bg-gray-100'}`}>
-            数据库配置
-          </button>
+          {['budgets', 'categories', 'members', 'data', 'db'].map((tab) => (
+            <button 
+              key={tab}
+              onClick={() => setActiveTab(tab as Tab)} 
+              className={`px-4 py-2 rounded-t-lg font-medium transition-colors whitespace-nowrap ${
+                activeTab === tab 
+                  ? tab === 'db' ? 'bg-orange-100 text-orange-700 border-b-2 border-orange-600' : 'bg-indigo-100 text-indigo-700 border-b-2 border-indigo-600'
+                  : 'text-gray-500 hover:bg-gray-100'
+              }`}
+            >
+              {tab === 'budgets' ? '年度预算' : tab === 'categories' ? '分类管理' : tab === 'members' ? '成员协作' : tab === 'data' ? '数据管理' : '数据库配置'}
+            </button>
+          ))}
         </div>
 
-        {/* Content Area */}
         <div className="flex-1 overflow-y-auto pr-2 min-h-[300px] max-h-[60vh] custom-scrollbar">
           
-          {/* BUDGETS TAB */}
           {activeTab === 'budgets' && (
             <div className="space-y-3">
               <p className="text-sm text-gray-500 mb-2">管理年度预算项目。</p>
@@ -200,7 +188,6 @@ ALTER TABLE budgets ADD COLUMN IF NOT EXISTS "description" text;`;
             </div>
           )}
 
-          {/* CATEGORIES TAB */}
           {activeTab === 'categories' && (
             <div className="space-y-4">
               <div className="flex flex-col sm:flex-row gap-3 p-1">
@@ -228,7 +215,7 @@ ALTER TABLE budgets ADD COLUMN IF NOT EXISTS "description" text;`;
                                 <X size={10} className="cursor-pointer" onClick={() => removeSubTag(cat.id, tag)}/>
                             </span>
                         ))}
-                        <input type="text" placeholder="+标签" className="px-2 py-0.5 text-[10px] bg-gray-100 rounded-full w-16 outline-none focus:w-24" onKeyDown={(e) => { if (e.key === 'Enter') { addSubTag(cat.id, e.currentTarget.value); e.currentTarget.value = ''; } }}/>
+                        <input type="text" placeholder="+添加标签 (回车确认)" className="px-2 py-0.5 text-[10px] bg-gray-100 rounded-full w-32 outline-none focus:w-40 transition-all" onKeyDown={(e) => { if (e.key === 'Enter') { addSubTag(cat.id, e.currentTarget.value); e.currentTarget.value = ''; } }}/>
                      </div>
                   </div>
                 ))}
@@ -236,7 +223,6 @@ ALTER TABLE budgets ADD COLUMN IF NOT EXISTS "description" text;`;
             </div>
           )}
 
-          {/* DATABASE TAB (NEW) */}
           {activeTab === 'db' && (
             <div className="space-y-4">
               <div className="bg-orange-50 p-4 rounded-xl border border-orange-200 text-orange-800">
@@ -244,10 +230,10 @@ ALTER TABLE budgets ADD COLUMN IF NOT EXISTS "description" text;`;
                     <Database size={20} />
                     <span>Supabase 数据库同步修复</span>
                  </div>
-                 <p className="text-sm mb-4">如果您发现新添加的“分类标签”无法保存，或者切换设备后标签消失，通常是因为 Supabase 中的表结构缺少对应的列。</p>
+                 <p className="text-sm mb-4">如果您发现“分类标签”无法保存，通常是因为 Supabase 中的表已经存在，但缺少了对应的列。请在 SQL Editor 中运行以下代码：</p>
                  
                  <div className="bg-white/80 rounded-lg p-3 border border-orange-200 relative group">
-                    <pre className="text-xs font-mono text-gray-700 overflow-x-auto whitespace-pre-wrap leading-relaxed">
+                    <pre className="text-[11px] font-mono text-gray-700 overflow-x-auto whitespace-pre-wrap leading-tight">
                        {SQL_CODE}
                     </pre>
                     <button 
@@ -260,13 +246,12 @@ ALTER TABLE budgets ADD COLUMN IF NOT EXISTS "description" text;`;
                  </div>
                  <div className="mt-4 flex items-start gap-2 text-xs opacity-80">
                     <AlertCircle size={14} className="mt-0.5" />
-                    <p>操作步骤：登录 Supabase 官网 -> 进入项目 -> 点击左侧 SQL Editor -> 点击 New Query -> 粘贴上方代码 -> 点击 Run。</p>
+                    <p>运行 SQL 后，在此处点击右下角的“保存更改”，您的本地标签数据就会同步到云端。</p>
                  </div>
               </div>
             </div>
           )}
 
-          {/* Other tabs omitted for brevity but they remain same... */}
           {activeTab === 'members' && (
              <div className="p-8 text-center text-gray-400">
                 <p>成员协作管理已在首页身份切换中实现。</p>
@@ -283,7 +268,6 @@ ALTER TABLE budgets ADD COLUMN IF NOT EXISTS "description" text;`;
 
         </div>
 
-        {/* Footer Actions */}
         <div className="pt-4 mt-2 border-t border-gray-200 flex justify-end gap-3 shrink-0">
            <button onClick={onClose} className="px-5 py-2.5 text-gray-600 font-medium hover:bg-gray-100 rounded-xl">取消</button>
            <button onClick={handleSaveAll} className="px-6 py-2.5 bg-indigo-600 text-white rounded-xl font-medium hover:bg-indigo-700 shadow-lg flex items-center gap-2">
