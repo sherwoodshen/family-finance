@@ -29,7 +29,11 @@ export const fetchAllData = async () => {
         if (catRes.error) throw catRes.error;
         if (memRes.error) throw memRes.error;
 
-        const categories = (catRes.data && catRes.data.length > 0) ? catRes.data : INITIAL_CATEGORIES;
+        // 确保读取出的分类 subTags 始终是数组
+        const categories = (catRes.data && catRes.data.length > 0) 
+            ? catRes.data.map((c: any) => ({ ...c, subTags: Array.isArray(c.subTags) ? c.subTags : [] }))
+            : INITIAL_CATEGORIES;
+            
         const budgets = (bgRes.data && bgRes.data.length > 0) ? bgRes.data : DEFAULT_BUDGETS;
         
         return {
@@ -57,17 +61,23 @@ export const saveBudgetsToCloud = async (budgets: Budget[]) => {
     if (!isSupabaseConfigured()) return;
     const { error } = await supabase.from('budgets').upsert(budgets, { onConflict: 'category' });
     if (error) {
-        console.error("Supabase Budget Save Error:", error.message, error.details, error.hint);
+        console.error("Supabase Budget Save Error:", error);
         throw error;
     }
 };
 
 export const saveCategoriesToCloud = async (categories: CategoryItem[]) => {
     if (!isSupabaseConfigured()) return;
-    // 使用 upsert 并指定 id 作为冲突键。确保数据库中 id 是 Primary Key
-    const { error } = await supabase.from('categories').upsert(categories, { onConflict: 'id' });
+    
+    // 关键修复：清洗数据，确保 subTags 不会是 undefined
+    const cleanedCategories = categories.map(c => ({
+        ...c,
+        subTags: Array.isArray(c.subTags) ? c.subTags : []
+    }));
+
+    const { error } = await supabase.from('categories').upsert(cleanedCategories, { onConflict: 'id' });
     if (error) {
-        console.error("Supabase Category Save Error:", error.message, error.details, error.hint);
+        console.error("Supabase Category Save Error Details:", error.message, error.details);
         throw error;
     }
 };
@@ -76,12 +86,11 @@ export const saveMembersToCloud = async (members: Member[]) => {
     if (!isSupabaseConfigured()) return;
     const { error } = await supabase.from('members').upsert(members, { onConflict: 'id' });
     if (error) {
-        console.error("Supabase Member Save Error:", error.message, error.details, error.hint);
+        console.error("Supabase Member Save Error:", error);
         throw error;
     }
 };
 
-// ... 其他原有函数保持不变
 export const hasLocalData = () => {
     const tx = localStorage.getItem(LOCAL_KEYS.TRANSACTIONS);
     return tx && JSON.parse(tx).length > 0;
@@ -92,18 +101,21 @@ export const migrateLocalDataToCloud = async (currentUser: Member) => {
     const local = fetchLocalData();
     const localTxs = local.transactions;
     if (localTxs.length === 0) return 0;
+    
     const txsToUpload = localTxs.map((t: any) => ({
         ...t,
         userId: t.userId || currentUser.id,
         userName: t.userName || currentUser.name,
         id: t.id || uuidv4()
     }));
+    
     const { error: txError } = await supabase.from('transactions').upsert(txsToUpload);
     if (txError) throw txError;
-    const { error: catError } = await supabase.from('categories').upsert(local.categories, { onConflict: 'id' });
-    if (catError) throw catError;
+    
+    await saveCategoriesToCloud(local.categories);
     const { error: bgError } = await supabase.from('budgets').upsert(local.budgets, { onConflict: 'category' });
     if (bgError) throw bgError;
+    
     return txsToUpload.length;
 };
 
