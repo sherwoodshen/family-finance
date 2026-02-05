@@ -167,14 +167,15 @@ const App: React.FC = () => {
     saveLastUserId(null);
   };
 
-  // Safe wrapper for async actions
+  // Safe wrapper for async actions - now returns the promise
   const safeAction = async (action: () => Promise<void>) => {
       try {
           await action();
-          setErrorMsg(null); // Clear previous errors if success
+          setErrorMsg(null); 
       } catch (err: any) {
           console.error(err);
           setErrorMsg(err.message);
+          throw err; // Re-throw to let caller handle it
       }
   };
 
@@ -186,8 +187,6 @@ const App: React.FC = () => {
         const updatedTx: Transaction = {
             ...editingTransaction,
             ...formData,
-            // Keep original user details for now, or could update to current editor
-            // userName: currentUser.name 
         };
         
         // Optimistic
@@ -243,7 +242,7 @@ const App: React.FC = () => {
   const handleAddCategoryTag = (categoryName: string, type: TransactionType, newTag: string) => {
     const updatedCategories = categories.map(c => {
       if (c.name === categoryName && c.type === type) {
-        const currentTags = c.subTags || [];
+        const currentTags = Array.isArray(c.subTags) ? c.subTags : [];
         if (!currentTags.includes(newTag)) {
           return { ...c, subTags: [...currentTags, newTag] };
         }
@@ -256,19 +255,19 @@ const App: React.FC = () => {
 
   const handleSaveBudgets = (newBudgets: Budget[]) => {
     setBudgets(newBudgets);
-    safeAction(async () => saveBudgetsToCloud(newBudgets));
+    return safeAction(async () => saveBudgetsToCloud(newBudgets));
   };
 
   const handleSaveCategories = (newCats: CategoryItem[]) => {
     setCategories(newCats);
-    safeAction(async () => saveCategoriesToCloud(newCats));
+    return safeAction(async () => saveCategoriesToCloud(newCats));
   };
 
   const handleSaveMembers = (newMembers: Member[]) => {
     setMembers(newMembers);
-    safeAction(async () => saveMembersToCloud(newMembers));
     const me = newMembers.find(m => m.id === currentUser?.id);
     if (me) setCurrentUser(me);
+    return safeAction(async () => saveMembersToCloud(newMembers));
   };
 
   const handleMigrate = async () => {
@@ -279,8 +278,8 @@ const App: React.FC = () => {
     try {
         const count = await migrateLocalDataToCloud(currentUser);
         alert(`成功同步 ${count} 条记录到云端！`);
-        setCanMigrate(false); // Hide button
-        loadData(false); // Refresh
+        setCanMigrate(false); 
+        loadData(false); 
     } catch (e: any) {
         alert("同步失败: " + e.message);
         setErrorMsg(e.message);
@@ -313,7 +312,7 @@ const App: React.FC = () => {
                         <h3 className="font-bold text-red-800 text-lg mb-1">数据库连接出错</h3>
                         <p className="text-red-700 mb-3">{errorMsg}</p>
                         
-                        {(errorMsg.includes('userId') || errorMsg.includes('column')) && (
+                        {(errorMsg.includes('userId') || errorMsg.includes('column') || errorMsg.includes('subTags')) && (
                             <div className="bg-white border border-red-200 rounded-lg p-3 text-xs font-mono text-gray-600 overflow-x-auto">
                                 <p className="mb-2 font-sans font-bold text-gray-700">请在 Supabase SQL Editor 中运行以下命令以修复表结构：</p>
                                 <pre className="select-all">

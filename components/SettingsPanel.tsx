@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Budget, CategoryItem, Member, Role, Transaction, TransactionType } from '../types';
 import { GlassCard } from './GlassCard';
-import { Save, Plus, Trash2, Search, X, FileText, CheckCircle, AlertTriangle, Download, Database, Copy, AlertCircle } from 'lucide-react';
+import { Save, Plus, Trash2, Search, X, FileText, CheckCircle, AlertTriangle, Download, Database, Copy, AlertCircle, Loader2 } from 'lucide-react';
 import { v4 as uuidv4 } from 'uuid';
 
 interface SettingsPanelProps {
@@ -9,9 +9,9 @@ interface SettingsPanelProps {
   budgets: Budget[];
   categories: CategoryItem[];
   members: Member[];
-  onSaveBudgets: (budgets: Budget[]) => void;
-  onSaveCategories: (categories: CategoryItem[]) => void;
-  onSaveMembers: (members: Member[]) => void;
+  onSaveBudgets: (budgets: Budget[]) => Promise<void>; // Changed to Promise
+  onSaveCategories: (categories: CategoryItem[]) => Promise<void>; // Changed to Promise
+  onSaveMembers: (members: Member[]) => Promise<void>; // Changed to Promise
   onImportTransactions: (transactions: Omit<Transaction, 'id' | 'userId' | 'userName'>[]) => void;
   onClose: () => void;
 }
@@ -24,16 +24,22 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   onClose 
 }) => {
   const [activeTab, setActiveTab] = useState<Tab>('budgets');
+  const [isSaving, setIsSaving] = useState(false);
 
+  // 初始化本地状态，确保 subTags 始终为数组
   const [localBudgets, setLocalBudgets] = useState<Budget[]>(JSON.parse(JSON.stringify(budgets)));
-  const [localCategories, setLocalCategories] = useState<CategoryItem[]>(JSON.parse(JSON.stringify(categories)));
+  const [localCategories, setLocalCategories] = useState<CategoryItem[]>(
+    JSON.parse(JSON.stringify(categories)).map((c: any) => ({
+      ...c,
+      subTags: Array.isArray(c.subTags) ? c.subTags : []
+    }))
+  );
   const [localMembers, setLocalMembers] = useState<Member[]>(JSON.parse(JSON.stringify(members)));
 
   const [selectedCategoryToAdd, setSelectedCategoryToAdd] = useState('');
   const [newCatName, setNewCatName] = useState('');
   const [activeCategoryType, setActiveCategoryType] = useState<'expense' | 'income'>('expense');
 
-  // Updated SQL to be more robust for existing tables
   const SQL_CODE = `-- 【修复标签无法保存】请在 Supabase SQL Editor 中运行：
 
 -- 1. 为现有分类表添加标签支持 (核心修复)
@@ -102,9 +108,11 @@ CREATE POLICY "Public Access Transactions" ON transactions FOR ALL USING (true) 
     if (!cleanTag) return;
     setLocalCategories(prev => prev.map(c => {
       if (c.id === categoryId) {
-        const currentTags = c.subTags || [];
+        const currentTags = Array.isArray(c.subTags) ? c.subTags : [];
         if (currentTags.includes(cleanTag)) return c;
-        return { ...c, subTags: [...currentTags, cleanTag] };
+        const updated = { ...c, subTags: [...currentTags, cleanTag] };
+        console.log('Adding tag to category:', updated); // Debug log
+        return updated;
       }
       return c;
     }));
@@ -119,11 +127,24 @@ CREATE POLICY "Public Access Transactions" ON transactions FOR ALL USING (true) 
     }));
   };
 
-  const handleSaveAll = () => {
-    onSaveBudgets(localBudgets);
-    onSaveCategories(localCategories);
-    onSaveMembers(localMembers);
-    onClose();
+  const handleSaveAll = async () => {
+    setIsSaving(true);
+    try {
+      console.log('Saving all settings to cloud...', localCategories);
+      // 同时发起三个保存请求并等待它们全部完成
+      await Promise.all([
+        onSaveBudgets(localBudgets),
+        onSaveCategories(localCategories),
+        onSaveMembers(localMembers)
+      ]);
+      console.log('All settings saved successfully');
+      onClose(); // 只有保存成功后才关闭
+    } catch (error) {
+      console.error('Failed to save settings:', error);
+      alert('保存失败，请检查网络连接或数据库权限。');
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   const copySQL = () => {
@@ -209,13 +230,23 @@ CREATE POLICY "Public Access Transactions" ON transactions FOR ALL USING (true) 
                         {!cat.isDefault && <button onClick={() => deleteCategory(cat.id)} className="text-gray-400 hover:text-red-500 opacity-0 group-hover:opacity-100"><Trash2 size={16} /></button>}
                      </div>
                      <div className="flex flex-wrap items-center gap-2 mt-2">
-                        {(cat.subTags || []).map(tag => (
+                        {(Array.isArray(cat.subTags) ? cat.subTags : []).map(tag => (
                             <span key={tag} className="text-[10px] bg-white border border-gray-200 text-gray-500 px-2 py-0.5 rounded-full flex items-center gap-1 hover:text-red-500">
                                 #{tag}
                                 <X size={10} className="cursor-pointer" onClick={() => removeSubTag(cat.id, tag)}/>
                             </span>
                         ))}
-                        <input type="text" placeholder="+添加标签 (回车确认)" className="px-2 py-0.5 text-[10px] bg-gray-100 rounded-full w-32 outline-none focus:w-40 transition-all" onKeyDown={(e) => { if (e.key === 'Enter') { addSubTag(cat.id, e.currentTarget.value); e.currentTarget.value = ''; } }}/>
+                        <input 
+                            type="text" 
+                            placeholder="+输入标签并回车" 
+                            className="px-2 py-0.5 text-[10px] bg-gray-100 rounded-full w-32 outline-none focus:w-40 transition-all" 
+                            onKeyDown={(e) => { 
+                                if (e.key === 'Enter') { 
+                                    addSubTag(cat.id, e.currentTarget.value); 
+                                    e.currentTarget.value = ''; 
+                                } 
+                            }}
+                        />
                      </div>
                   </div>
                 ))}
@@ -269,9 +300,23 @@ CREATE POLICY "Public Access Transactions" ON transactions FOR ALL USING (true) 
         </div>
 
         <div className="pt-4 mt-2 border-t border-gray-200 flex justify-end gap-3 shrink-0">
-           <button onClick={onClose} className="px-5 py-2.5 text-gray-600 font-medium hover:bg-gray-100 rounded-xl">取消</button>
-           <button onClick={handleSaveAll} className="px-6 py-2.5 bg-indigo-600 text-white rounded-xl font-medium hover:bg-indigo-700 shadow-lg flex items-center gap-2">
-               <Save size={18} /> 保存更改
+           <button onClick={onClose} disabled={isSaving} className="px-5 py-2.5 text-gray-600 font-medium hover:bg-gray-100 rounded-xl disabled:opacity-50">取消</button>
+           <button 
+                onClick={handleSaveAll} 
+                disabled={isSaving}
+                className="px-6 py-2.5 bg-indigo-600 text-white rounded-xl font-medium hover:bg-indigo-700 shadow-lg flex items-center gap-2 disabled:bg-indigo-400 transition-all min-w-[120px] justify-center"
+            >
+               {isSaving ? (
+                 <>
+                   <Loader2 size={18} className="animate-spin" />
+                   保存中...
+                 </>
+               ) : (
+                 <>
+                   <Save size={18} /> 
+                   保存更改
+                 </>
+               )}
            </button>
         </div>
 
