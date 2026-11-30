@@ -57,6 +57,13 @@ const fetchLocalData = () => {
     return { transactions: tx, budgets: bg, categories: cat, members: mem };
 };
 
+async function writeLocalTransactions<T>(write: () => T): Promise<T> {
+    if (typeof navigator !== 'undefined' && navigator.locks) {
+        return navigator.locks.request(LOCAL_KEYS.TRANSACTIONS, write);
+    }
+    return write();
+}
+
 export const saveBudgetsToCloud = async (budgets: Budget[]) => {
     if (!isSupabaseConfigured()) return;
     const { error } = await supabase.from('budgets').upsert(budgets, { onConflict: 'category' });
@@ -83,7 +90,10 @@ export const saveCategoriesToCloud = async (categories: CategoryItem[]) => {
 };
 
 export const saveMembersToCloud = async (members: Member[]) => {
-    if (!isSupabaseConfigured()) return;
+    if (!isSupabaseConfigured()) {
+        localStorage.setItem(LOCAL_KEYS.MEMBERS, JSON.stringify(members));
+        return;
+    }
     const { error } = await supabase.from('members').upsert(members, { onConflict: 'id' });
     if (error) {
         console.error("Supabase Member Save Error:", error);
@@ -128,19 +138,36 @@ export const subscribeToChanges = (onChange: () => void) => {
 };
 
 export const addTransactionToCloud = async (transaction: Transaction) => {
-    if (!isSupabaseConfigured()) return;
+    if (!isSupabaseConfigured()) {
+        return writeLocalTransactions(() => {
+            const { transactions } = fetchLocalData();
+            localStorage.setItem(LOCAL_KEYS.TRANSACTIONS, JSON.stringify([transaction, ...transactions]));
+        });
+    }
     const { error } = await supabase.from('transactions').insert(transaction);
     if (error) throw error;
 };
 
 export const updateTransactionInCloud = async (transaction: Transaction) => {
-    if (!isSupabaseConfigured()) return;
+    if (!isSupabaseConfigured()) {
+        return writeLocalTransactions(() => {
+            const { transactions } = fetchLocalData();
+            localStorage.setItem(LOCAL_KEYS.TRANSACTIONS, JSON.stringify(transactions.map(
+                (item: Transaction) => item.id === transaction.id ? transaction : item
+            )));
+        });
+    }
     const { error } = await supabase.from('transactions').update(transaction).eq('id', transaction.id);
     if (error) throw error;
 };
 
 export const deleteTransactionFromCloud = async (id: string) => {
-    if (!isSupabaseConfigured()) return;
+    if (!isSupabaseConfigured()) {
+        return writeLocalTransactions(() => {
+            const { transactions } = fetchLocalData();
+            localStorage.setItem(LOCAL_KEYS.TRANSACTIONS, JSON.stringify(transactions.filter((item: Transaction) => item.id !== id)));
+        });
+    }
     const { error } = await supabase.from('transactions').delete().eq('id', id);
     if (error) throw error;
 };

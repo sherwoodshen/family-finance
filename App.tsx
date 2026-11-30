@@ -23,7 +23,8 @@ import { TransactionList } from './components/TransactionList';
 import { Dashboard } from './components/Dashboard';
 import { SettingsPanel } from './components/SettingsPanel';
 import { GlassCard } from './components/GlassCard';
-import { LogOut, Plus, Settings, ChevronDown, Database, AlertCircle, RefreshCw, WifiOff, UploadCloud, Terminal } from 'lucide-react';
+import { LogOut, Plus, Settings, ChevronDown, Database, AlertCircle, UploadCloud, BookOpen, BarChart3, CalendarDays, Pencil, ScanLine } from 'lucide-react';
+import './ledger.css';
 import { INITIAL_CATEGORIES, DEFAULT_BUDGETS } from './constants';
 
 const App: React.FC = () => {
@@ -51,14 +52,14 @@ const App: React.FC = () => {
 
   // View State
   const [showAddForm, setShowAddForm] = useState(false);
+  const [entryMode, setEntryMode] = useState<'manual' | 'image'>('manual');
+  const [activeView, setActiveView] = useState<'ledger' | 'analysis'>('ledger');
   const [editingTransaction, setEditingTransaction] = useState<Transaction | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const [currentDateStr, setCurrentDateStr] = useState(new Date().toISOString().slice(0, 7)); // YYYY-MM
   const [viewMode, setViewMode] = useState<'month' | 'year'>('month');
   const [filterMemberId, setFilterMemberId] = useState<string>('all');
 
-  // Background Image URL
-  const BACKGROUND_IMAGE_URL = 'https://images.unsplash.com/photo-1490806843957-31f4c9a91c65?q=80&w=2070&auto=format&fit=crop';
 
   const loadData = useCallback(async (isSilent = false) => {
     if (!isSilent) setIsLoading(true);
@@ -74,7 +75,7 @@ const App: React.FC = () => {
       setMembers(data.members);
       
       // Check for migration possibility: Cloud is empty but Local has data
-      if (data.transactions.length === 0 && hasLocalData()) {
+      if (isSupabaseConfigured() && data.transactions.length === 0 && hasLocalData()) {
         setCanMigrate(true);
       } else {
         setCanMigrate(false);
@@ -121,7 +122,6 @@ const App: React.FC = () => {
     });
 
     const unsubscribe = subscribeToChanges(() => {
-        console.log('Remote change detected, refreshing data...');
         loadData(true);
     });
 
@@ -179,8 +179,8 @@ const App: React.FC = () => {
       }
   };
 
-  const handleSaveTransaction = (formData: Omit<Transaction, 'id' | 'userId' | 'userName'>) => {
-    if (!currentUser) return;
+  const handleSaveTransaction = async (formData: Omit<Transaction, 'id' | 'userId' | 'userName'>) => {
+    if (!currentUser) throw new Error('请选择身份后再记账。');
 
     if (editingTransaction) {
         // UPDATE Existing
@@ -189,10 +189,8 @@ const App: React.FC = () => {
             ...formData,
         };
         
-        // Optimistic
+        await safeAction(() => updateTransactionInCloud(updatedTx));
         setTransactions(prev => prev.map(t => t.id === updatedTx.id ? updatedTx : t));
-        
-        safeAction(async () => updateTransactionInCloud(updatedTx));
         setEditingTransaction(null);
     } else {
         // CREATE New
@@ -203,15 +201,13 @@ const App: React.FC = () => {
             userName: currentUser.name
         };
         
-        // Optimistic Update
-        const updated = [tx, ...transactions];
-        setTransactions(updated);
-        
-        safeAction(async () => addTransactionToCloud(tx));
+        await safeAction(() => addTransactionToCloud(tx));
+        setTransactions(prev => [tx, ...prev.filter(t => t.id !== tx.id)]);
     }
   };
 
   const handleEditTransaction = (transaction: Transaction) => {
+      setEntryMode('manual');
       setEditingTransaction(transaction);
       setShowAddForm(true);
   };
@@ -337,10 +333,8 @@ alter table categories add column if not exists "subTags" text[];`}
   if (!currentUser) {
     return (
       <div 
-        className="min-h-screen flex items-center justify-center p-4 bg-cover bg-center bg-fixed relative"
-        style={{ backgroundImage: `url('${BACKGROUND_IMAGE_URL}')` }}
+        className="ledger-shell ledger-login"
       >
-        <div className="absolute inset-0 bg-black/20 backdrop-blur-[2px]"></div>
         
         {renderErrorBox()}
 
@@ -353,7 +347,8 @@ alter table categories add column if not exists "subTags" text[];`}
               </div>
           )}
 
-          <h1 className="text-3xl font-bold text-gray-900 mb-8 drop-shadow-md tracking-wide">M.S家庭记账本</h1>
+          <BookOpen className="mx-auto mb-4" size={34} aria-hidden="true" />
+          <h1 className="text-3xl font-bold mb-8">M.S 家庭记账本</h1>
           
           <div className="space-y-6">
             <div className="flex flex-col items-center">
@@ -385,154 +380,98 @@ alter table categories add column if not exists "subTags" text[];`}
     );
   }
 
-  // 2. Main App
+  const visible = transactions.filter(t => t.date.startsWith(currentDateStr)
+    && (filterMemberId === 'all' || t.userId === filterMemberId));
+  const total = (type: TransactionType) => visible.filter(t => t.type === type).reduce((sum, t) => sum + t.amount, 0);
+  const income = total('income');
+  const expense = total('expense');
+  const year = currentDateStr.slice(0, 4);
+  const budgetLimit = budgets.reduce((sum, b) => sum + b.limit, 0);
+  const budgetSpent = transactions.filter(t => t.type === 'expense' && t.date.startsWith(year)
+    && budgets.some(b => b.category === t.category)).reduce((sum, t) => sum + t.amount, 0);
+  const budgetPercent = budgetLimit > 0 ? Math.round(budgetSpent / budgetLimit * 100) : 0;
+  const money = (value: number) => new Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'CNY' }).format(value);
+  const startEntry = (mode: 'manual' | 'image') => {
+    setEntryMode(mode);
+    setEditingTransaction(null);
+    setShowAddForm(true);
+  };
+
   return (
-    <div 
-      className="min-h-screen bg-fixed bg-cover bg-center text-gray-800 font-sans"
-      style={{ backgroundImage: `url('${BACKGROUND_IMAGE_URL}')` }}
-    >
-      <div className="absolute inset-0 bg-gray-100/40 backdrop-blur-sm fixed"></div>
-      
+    <div className="ledger-shell">
       {renderErrorBox()}
-
-      <div className="relative z-10 container mx-auto px-4 py-6 max-w-6xl">
-        {/* Header */}
-        <header className="flex flex-col md:flex-row justify-between items-center mb-6 gap-4">
-          <div className="flex items-center gap-3">
-             <div className="bg-white/60 px-4 py-2 rounded-xl backdrop-blur-md shadow-sm border border-white/50 flex flex-col">
-                <h1 className="text-xl font-bold text-gray-800 tracking-tight leading-none">
-                  M.S家庭记账本
-                </h1>
-                <span className="text-[10px] text-gray-500 uppercase tracking-wider flex items-center gap-1">
-                    Family Finance 
-                    {dbConfigured ? (
-                        <span className={`flex items-center gap-0.5 ml-1 ${errorMsg ? 'text-red-500' : 'text-green-600'}`} title={errorMsg || "云同步开启"}>
-                           <Database size={10} /> 
-                           {errorMsg ? 'Error' : 'Cloud'}
-                           {isSyncing && <RefreshCw size={8} className="animate-spin ml-1"/>}
-                        </span>
-                    ) : (
-                        <span className="text-gray-400 ml-1">Local</span>
-                    )}
-                </span>
-             </div>
-
-             {/* Migration Button */}
-             {canMigrate && !errorMsg && (
-                 <button 
-                    onClick={handleMigrate}
-                    disabled={isMigrating}
-                    className="flex items-center gap-2 bg-indigo-600 text-white px-3 py-2 rounded-xl text-xs font-bold shadow-lg hover:bg-indigo-700 animate-pulse"
-                 >
-                    <UploadCloud size={14} />
-                    {isMigrating ? '上传中...' : '上传本地旧数据'}
-                 </button>
-             )}
+      <main className="ledger-main">
+        <header className="ledger-header">
+          <div className="ledger-brand">
+            <BookOpen size={24} aria-hidden="true" />
+            <h1>M.S 家庭记账本</h1>
           </div>
-          
-          <div className="flex flex-wrap justify-center items-center gap-3 bg-white/40 p-1.5 rounded-2xl backdrop-blur-md shadow-sm border border-white/50">
-            {/* User Profile Badge */}
-            <div className="flex items-center gap-2 px-3 py-1.5 bg-white/50 rounded-xl mr-2">
-               <div className="w-6 h-6 rounded-full bg-gradient-to-br from-indigo-500 to-purple-500 text-white flex items-center justify-center text-xs font-bold">
-                 {currentUser.name[0]}
-               </div>
-               <span className="text-sm font-medium text-gray-700">{currentUser.name}</span>
-            </div>
-
-            <div className="h-6 w-px bg-gray-400/30"></div>
-
-            {/* Date Filter */}
-            <input 
-              type={viewMode === 'month' ? "month" : "number"}
-              value={currentDateStr}
-              min={viewMode === 'year' ? "2000" : undefined}
-              max={viewMode === 'year' ? "2099" : undefined}
-              onChange={(e) => setCurrentDateStr(e.target.value)}
-              className="bg-transparent border-none outline-none text-gray-700 font-medium px-2 cursor-pointer w-32 text-center"
-            />
-
-            {/* View Mode Toggle */}
-            <button 
-               onClick={() => {
-                 setViewMode(prev => prev === 'month' ? 'year' : 'month');
-                 if (viewMode === 'month') setCurrentDateStr(currentDateStr.split('-')[0]); 
-                 else setCurrentDateStr(new Date().toISOString().slice(0, 7));
-               }}
-               className="text-xs bg-white/50 hover:bg-white px-2 py-1 rounded-lg transition-colors border border-gray-200"
-            >
-              {viewMode === 'month' ? '按月' : '按年'}
-            </button>
-
-            {/* Settings */}
-            {currentUser.name === '主人' && (
-              <>
-                <div className="h-6 w-px bg-gray-400/30"></div>
-                <button 
-                  onClick={() => setShowSettings(true)}
-                  className="flex items-center gap-1.5 px-3 py-1.5 text-gray-600 hover:text-indigo-600 hover:bg-white/50 rounded-lg transition-all"
-                >
-                  <Settings size={18} />
-                  <span className="text-sm font-medium">设置</span>
-                </button>
-              </>
-            )}
-
-            <div className="h-6 w-px bg-gray-400/30"></div>
-
-            <button 
-              onClick={handleLogout}
-              className="p-2 text-gray-600 hover:text-red-600 hover:bg-white/50 rounded-lg transition-all"
-            >
-              <LogOut size={20} />
-            </button>
+          <div className="ledger-header-actions">
+            <span className="ledger-identity">{currentUser.name}</span>
+            {currentUser.name === '主人' && <button onClick={() => setShowSettings(true)} aria-label="账本设置"><Settings size={19} /></button>}
+            <button onClick={handleLogout} aria-label="退出账本"><LogOut size={19} /></button>
           </div>
         </header>
-
-        {/* Dashboard Stats */}
-        <Dashboard 
-          transactions={transactions} 
-          budgets={budgets} 
-          currentDateStr={currentDateStr} 
-          viewMode={viewMode}
-          members={members}
-          selectedMemberId={filterMemberId}
-        />
-
-        {/* Transactions List */}
-        <div className="grid grid-cols-1 lg:grid-cols-1 gap-6 pb-20">
-            <TransactionList 
-              transactions={transactions.filter(t => {
-                 // Match date
-                 const dateMatch = viewMode === 'month' 
-                   ? t.date.startsWith(currentDateStr) 
-                   : t.date.startsWith(currentDateStr);
-                 // Match member
-                 const memberMatch = filterMemberId === 'all' || t.userId === filterMemberId;
-                 return dateMatch && memberMatch;
-              })} 
-              onDelete={handleDeleteTransaction}
-              onEdit={handleEditTransaction}
-              canEdit={true}
-            />
+        <div className="ledger-toolbar">
+          <label className="ledger-period"><CalendarDays size={17} aria-hidden="true" />
+            <input aria-label={viewMode === 'month' ? '选择月份' : '选择年份'} type={viewMode === 'month' ? 'month' : 'number'}
+              min={viewMode === 'year' ? 2000 : undefined} max={viewMode === 'year' ? 2099 : undefined}
+              value={currentDateStr} onChange={e => setCurrentDateStr(e.target.value)} />
+          </label>
+          <div className="ledger-segment" aria-label="统计周期">
+            <button aria-pressed={viewMode === 'month'} onClick={() => {
+              if (viewMode === 'month') return;
+              setCurrentDateStr(/^\\d{4}$/.test(year) ? year + '-01' : new Date().toISOString().slice(0, 7));
+              setViewMode('month');
+            }}>月</button>
+            <button aria-pressed={viewMode === 'year'} onClick={() => {
+              if (viewMode === 'year') return;
+              setCurrentDateStr(year || String(new Date().getFullYear()));
+              setViewMode('year');
+            }}>年</button>
+          </div>
+          <span className="ledger-sync"><Database size={13} />{errorMsg ? '同步异常' : isSyncing ? '同步中' : dbConfigured ? '云同步' : '本地'}</span>
         </div>
 
-        {/* Floating Add Button */}
-        <button
-          onClick={() => {
-              setEditingTransaction(null);
-              setShowAddForm(true);
-          }}
-          className="fixed bottom-8 right-8 w-16 h-16 bg-indigo-600 text-white rounded-full shadow-lg shadow-indigo-600/40 flex items-center justify-center hover:bg-indigo-700 hover:scale-110 transition-all duration-300 z-40 group"
-        >
-          <Plus size={32} />
-          <span className="absolute -top-10 scale-0 group-hover:scale-100 transition-transform bg-gray-800 text-white text-xs px-2 py-1 rounded shadow-sm whitespace-nowrap">
-            记一笔
-          </span>
-        </button>
+        {canMigrate && !errorMsg && <button className="ledger-migrate" disabled={isMigrating} onClick={handleMigrate}>
+          <UploadCloud size={17} />{isMigrating ? '上传中…' : '上传本地旧数据'}
+        </button>}
+
+        {activeView === 'ledger' ? <>
+          <section className="ledger-summary" aria-labelledby="expense-title">
+            <div className="ledger-summary-content">
+              <h2 id="expense-title">{viewMode === 'month' ? '本月' : '本年'}支出</h2>
+              <p className="ledger-amount">{money(expense)}</p>
+              <div className="ledger-balance"><span>收入 <b>{money(income)}</b></span><span>结余 <b>{money(income - expense)}</b></span></div>
+              <button className="ledger-budget" onClick={() => setActiveView('analysis')}>
+                <span>年度预算 <b>{budgetLimit > 0 ? budgetPercent + '%' : '未设置'}</b></span>
+                <span className="ledger-track"><span style={{ width: Math.max(0, Math.min(budgetPercent, 100)) + '%' }} /></span>
+              </button>
+            </div>
+          </section>
+          <section className="ledger-tools" aria-label="记账工具">
+            <button className="ledger-scan" onClick={() => startEntry('image')}><ScanLine size={21} />识别账单截图</button>
+            <button onClick={() => startEntry('manual')}><Pencil size={18} />手动记账</button>
+          </section>
+          <TransactionList transactions={visible} onDelete={handleDeleteTransaction} onEdit={handleEditTransaction} canEdit />
+        </> : (
+          <section className="ledger-analysis" aria-label="收支分析">
+            <h2>收支分析</h2>
+            <Dashboard transactions={transactions} budgets={budgets} currentDateStr={currentDateStr}
+              viewMode={viewMode} members={members} selectedMemberId={filterMemberId} />
+          </section>
+        )}
+
+        <nav className="ledger-nav" aria-label="账本导航">
+          <button aria-current={activeView === 'ledger' ? 'page' : undefined} onClick={() => setActiveView('ledger')}><BookOpen size={20} />账本</button>
+          <button className="ledger-nav-add" onClick={() => startEntry('manual')}><Plus size={22} />记一笔</button>
+          <button aria-current={activeView === 'analysis' ? 'page' : undefined} onClick={() => setActiveView('analysis')}><BarChart3 size={20} />分析</button>
+        </nav>
 
         {/* Modals */}
         {showAddForm && (
           <TransactionForm 
+            entryMode={entryMode}
             categories={categories}
             initialData={editingTransaction || undefined}
             onSubmit={handleSaveTransaction} 
@@ -557,7 +496,7 @@ alter table categories add column if not exists "subTags" text[];`}
             onClose={() => setShowSettings(false)}
           />
         )}
-      </div>
+      </main>
     </div>
   );
 };

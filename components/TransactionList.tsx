@@ -1,6 +1,5 @@
 import React, { useState, useMemo } from 'react';
 import { Transaction } from '../types';
-import { GlassCard } from './GlassCard';
 import { 
   Trash2, ShoppingCart, Coffee, Home, Bus, HeartPulse, GraduationCap, 
   Gamepad2, Briefcase, PlusCircle, HelpCircle, User, Hash,
@@ -56,147 +55,46 @@ const getCategoryIcon = (category: string) => {
 
 export const TransactionList: React.FC<TransactionListProps> = ({ transactions, onDelete, onEdit, canEdit }) => {
   const [filterType, setFilterType] = useState<'expense' | 'income'>('expense');
-
-  // Group transactions by category
   const groupedData = useMemo(() => {
-    const filtered = transactions.filter(t => t.type === filterType);
-    
-    const groups: Record<string, { total: number; items: Transaction[] }> = {};
-    
-    filtered.forEach(t => {
-      if (!groups[t.category]) {
-        groups[t.category] = { total: 0, items: [] };
-      }
-      groups[t.category].items.push(t);
-      groups[t.category].total += t.amount;
-    });
-
-    // Sort categories by total amount (descending)
-    return Object.entries(groups)
-      .map(([category, data]) => ({
-        category,
-        total: data.total,
-        items: data.items.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
-      }))
-      .sort((a, b) => b.total - a.total);
+    const groups = new Map<string, Transaction[]>();
+    for (const item of transactions) {
+      if (item.type !== filterType) continue;
+      const group = groups.get(item.date) ?? [];
+      group.push(item);
+      groups.set(item.date, group);
+    }
+    return [...groups].sort(([a], [b]) => b.localeCompare(a));
   }, [transactions, filterType]);
 
   return (
-    <GlassCard 
-      title="收支明细" 
-      className="h-full"
-      action={
-        <div className="flex bg-gray-100/50 p-1 rounded-lg">
-          <button 
-            onClick={() => setFilterType('expense')}
-            className={`flex items-center gap-1 px-3 py-1.5 text-xs rounded-md transition-all ${
-              filterType === 'expense' 
-                ? 'bg-white shadow text-red-600 font-bold' 
-                : 'text-gray-500 hover:text-gray-700'
-            }`}
-          >
-            <TrendingDown size={14} />
-            支出
-          </button>
-          <button 
-            onClick={() => setFilterType('income')}
-            className={`flex items-center gap-1 px-3 py-1.5 text-xs rounded-md transition-all ${
-              filterType === 'income' 
-                ? 'bg-white shadow text-green-600 font-bold' 
-                : 'text-gray-500 hover:text-gray-700'
-            }`}
-          >
-            <TrendingUp size={14} />
-            收入
-          </button>
+    <section className="ledger-records" aria-labelledby="ledger-records-title">
+      <header>
+        <h2 id="ledger-records-title">流水</h2>
+        <div className="ledger-segment">
+          <button aria-pressed={filterType === 'expense'} onClick={() => setFilterType('expense')}>支出</button>
+          <button aria-pressed={filterType === 'income'} onClick={() => setFilterType('income')}>收入</button>
         </div>
-      }
-    >
-      {groupedData.length === 0 ? (
-        <div className="text-center py-10 text-gray-500">
-          <p>该类别暂无记录</p>
-        </div>
-      ) : (
-        <div className="space-y-6 max-h-[600px] overflow-y-auto pr-2 custom-scrollbar">
-          {groupedData.map((group) => (
-            <div key={group.category} className="space-y-2">
-              {/* Category Header */}
-              <div className="flex justify-between items-center bg-gray-50/50 px-3 py-2 rounded-lg border border-gray-100">
-                 <div className="flex items-center gap-2">
-                    <div className={`p-1.5 rounded-md ${filterType === 'income' ? 'bg-green-100 text-green-600' : 'bg-red-100 text-red-600'}`}>
-                      {getCategoryIcon(group.category)}
-                    </div>
-                    <span className="font-bold text-gray-700">{group.category}</span>
-                    <span className="text-xs text-gray-400 font-normal bg-white px-1.5 py-0.5 rounded-full border border-gray-100">
-                      {group.items.length}笔
-                    </span>
-                 </div>
-                 <span className={`font-mono font-bold ${filterType === 'income' ? 'text-green-600' : 'text-gray-800'}`}>
-                   ¥{group.total.toFixed(2)}
-                 </span>
+      </header>
+      {groupedData.length === 0 && <p className="ledger-empty">这个时段还没有{filterType === 'income' ? '收入' : '支出'}记录。</p>}
+      {groupedData.map(([date, items]) => (
+        <section key={date} aria-label={date}>
+          <div className="ledger-date"><time dateTime={date}>{date}</time><span>¥{items.reduce((sum, item) => sum + item.amount, 0).toFixed(2)}</span></div>
+          {items.map(t => (
+            <div className="ledger-row" key={t.id}>
+              <div className="ledger-row-icon" aria-hidden="true">{getCategoryIcon(t.category)}</div>
+              <div className="ledger-row-copy">
+                <strong>{t.description || t.category}</strong>
+                <small>{[t.category, t.userName, ...(t.tags ?? []).map(tag => '#' + tag)].filter(Boolean).join(' · ')}</small>
               </div>
-
-              {/* Transactions List */}
-              <div className="space-y-2 pl-2">
-                {group.items.map((t) => (
-                  <div key={t.id} className="group flex flex-col sm:flex-row sm:items-center justify-between p-3 rounded-xl hover:bg-white/60 bg-white/20 transition-colors border border-transparent hover:border-white/40 gap-3">
-                    
-                    <div className="flex items-start gap-3 overflow-hidden">
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <span className="text-xs font-mono text-gray-500 bg-gray-100 px-1.5 py-0.5 rounded">
-                            {t.date.slice(5)} {/* Show MM-DD */}
-                          </span>
-                          {t.tags && t.tags.length > 0 && (
-                            <div className="flex gap-1 overflow-x-auto no-scrollbar">
-                              {t.tags.map(tag => (
-                                <span key={tag} className="text-[10px] bg-indigo-50 text-indigo-600 px-1.5 py-0.5 rounded-md whitespace-nowrap">
-                                  #{tag}
-                                </span>
-                              ))}
-                            </div>
-                          )}
-                        </div>
-                        
-                        <div className="flex flex-wrap items-center gap-2 text-sm text-gray-700 mt-1">
-                           <span>{t.description || t.category}</span>
-                           <span className="flex items-center gap-1 text-[10px] text-gray-400 bg-white/50 px-1.5 rounded-full">
-                             <User size={10} /> {t.userName}
-                           </span>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center justify-between sm:justify-end gap-4 w-full sm:w-auto mt-2 sm:mt-0">
-                      <span className={`font-bold font-mono ${t.type === 'income' ? 'text-green-600' : 'text-gray-800'}`}>
-                        {t.type === 'income' ? '+' : '-'} {t.amount.toFixed(2)}
-                      </span>
-                      {canEdit && (
-                        <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                           <button 
-                              onClick={() => onEdit(t)}
-                              className="p-1.5 text-gray-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-full transition-all"
-                              title="编辑"
-                            >
-                              <Pencil size={14} />
-                            </button>
-                            <button 
-                              onClick={() => onDelete(t.id)}
-                              className="p-1.5 text-gray-400 hover:text-red-500 hover:bg-red-50 rounded-full transition-all"
-                              title="删除"
-                            >
-                              <Trash2 size={14} />
-                            </button>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                ))}
-              </div>
+              <b className="ledger-row-amount">{t.type === 'income' ? '+' : '−'}¥{t.amount.toFixed(2)}</b>
+              {canEdit && <div className="ledger-row-actions">
+                <button onClick={() => onEdit(t)} aria-label={`编辑${t.description || t.category}`}><Pencil size={16} /></button>
+                <button onClick={() => onDelete(t.id)} aria-label={`删除${t.description || t.category}`}><Trash2 size={16} /></button>
+              </div>}
             </div>
           ))}
-        </div>
-      )}
-    </GlassCard>
+        </section>
+      ))}
+    </section>
   );
 };
