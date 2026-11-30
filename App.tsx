@@ -1,9 +1,13 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { Suspense, lazy, useState, useEffect, useCallback, useRef } from 'react';
 import { v4 as uuidv4 } from 'uuid';
 import { Member, Transaction, Budget, CategoryItem, TransactionType } from './types';
+import { BillReviewItem } from './billImportTypes';
+import { billItemToTransaction } from './services/billImportReview';
 import { 
   fetchAllData,
   addTransactionToCloud,
+  addImportedTransactionToLedger,
+  undoImportedTransactionFromLedger,
   updateTransactionInCloud,
   deleteTransactionFromCloud,
   importTransactionsToCloud,
@@ -23,9 +27,11 @@ import { TransactionList } from './components/TransactionList';
 import { Dashboard } from './components/Dashboard';
 import { SettingsPanel } from './components/SettingsPanel';
 import { GlassCard } from './components/GlassCard';
-import { LogOut, Plus, Settings, ChevronDown, Database, AlertCircle, UploadCloud, BookOpen, BarChart3, CalendarDays, Pencil, ScanLine } from 'lucide-react';
+import { LogOut, Plus, Settings, ChevronDown, Database, AlertCircle, UploadCloud, BookOpen, BarChart3, CalendarDays, Pencil, ScanLine, FileUp } from 'lucide-react';
 import './ledger.css';
 import { INITIAL_CATEGORIES, DEFAULT_BUDGETS } from './constants';
+
+const BillImport = lazy(() => import('./components/BillImport').then(module => ({ default: module.BillImport })));
 
 const App: React.FC = () => {
   // Global Data
@@ -52,6 +58,8 @@ const App: React.FC = () => {
 
   // View State
   const [showAddForm, setShowAddForm] = useState(false);
+  const [showBillImport, setShowBillImport] = useState(false);
+  const billImportSync = useRef({ open: false, refreshNeeded: false });
   const [entryMode, setEntryMode] = useState<'manual' | 'image'>('manual');
   const [activeView, setActiveView] = useState<'ledger' | 'analysis'>('ledger');
   const [editingTransaction, setEditingTransaction] = useState<Transaction | null>(null);
@@ -122,6 +130,10 @@ const App: React.FC = () => {
     });
 
     const unsubscribe = subscribeToChanges(() => {
+        if (billImportSync.current.open) {
+          billImportSync.current.refreshNeeded = true;
+          return;
+        }
         loadData(true);
     });
 
@@ -204,6 +216,47 @@ const App: React.FC = () => {
         await safeAction(() => addTransactionToCloud(tx));
         setTransactions(prev => [tx, ...prev.filter(t => t.id !== tx.id)]);
     }
+  };
+
+  const handleSaveBillItem = async (item: BillReviewItem) => {
+    if (!currentUser) throw new Error('请选择身份后再记账。');
+    if (item.reviewOnly) throw new Error('这笔流水需要与原订单核对。');
+    if (!categories.some(category => category.type === 'expense' && category.name === item.category)) {
+      throw new Error('请选择支出分类。');
+    }
+    if (!Number.isSafeInteger(item.amountCents) || item.amountCents <= 0) {
+      throw new Error('请输入有效的支出金额。');
+    }
+    const date = new Date(`${item.date}T00:00:00Z`);
+    if (Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== item.date) {
+      throw new Error('请选择有效的交易日期。');
+    }
+    if (item.time && !/^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/.test(item.time)) {
+      throw new Error('请输入有效的交易时间。');
+    }
+
+    const result = await addImportedTransactionToLedger(billItemToTransaction(item, currentUser));
+    setTransactions(previous => [result.transaction, ...previous.filter(transaction => transaction.id !== item.id)]);
+    return result;
+  };
+
+  const handleUndoBillItem = async (item: BillReviewItem) => {
+    if (!currentUser) throw new Error('请选择身份后再记账。');
+    const removed = await undoImportedTransactionFromLedger(billItemToTransaction(item, currentUser));
+    if (removed) setTransactions(previous => previous.filter(transaction => transaction.id !== item.id));
+    return removed;
+  };
+
+  const openBillImport = () => {
+    billImportSync.current.open = true;
+    setShowBillImport(true);
+  };
+
+  const closeBillImport = () => {
+    const { refreshNeeded } = billImportSync.current;
+    billImportSync.current = { open: false, refreshNeeded: false };
+    setShowBillImport(false);
+    if (refreshNeeded) void loadData(true);
   };
 
   const handleEditTransaction = (transaction: Transaction) => {
@@ -450,7 +503,8 @@ alter table categories add column if not exists "subTags" text[];`}
             </div>
           </section>
           <section className="ledger-tools" aria-label="记账工具">
-            <button className="ledger-scan" onClick={() => startEntry('image')}><ScanLine size={21} />识别账单截图</button>
+            <button onClick={() => startEntry('image')}><ScanLine size={21} />识别账单截图</button>
+            <button className="ledger-import" onClick={openBillImport}><FileUp size={19} />导入账单</button>
             <button onClick={() => startEntry('manual')}><Pencil size={18} />手动记账</button>
           </section>
           <TransactionList transactions={visible} onDelete={handleDeleteTransaction} onEdit={handleEditTransaction} canEdit />
@@ -469,6 +523,20 @@ alter table categories add column if not exists "subTags" text[];`}
         </nav>
 
         {/* Modals */}
+        {showBillImport && (
+          <Suspense fallback={<div className="ledger-import-loading" role="status">正在打开账单导入…</div>}>
+            <BillImport
+              key={currentUser.id}
+              memberId={currentUser.id}
+              categories={categories}
+              transactions={transactions}
+              onSave={handleSaveBillItem}
+              onUndoSave={handleUndoBillItem}
+              onClose={closeBillImport}
+            />
+          </Suspense>
+        )}
+
         {showAddForm && (
           <TransactionForm 
             entryMode={entryMode}

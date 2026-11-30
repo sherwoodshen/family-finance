@@ -11,20 +11,32 @@ const LOCAL_KEYS = {
     LAST_USER_ID: 'whf_last_user_id',
 };
 
+async function fetchCloudTransactions(): Promise<Transaction[]> {
+    const transactions: Transaction[] = [];
+    let lastId: string | undefined;
+    while (true) {
+        const query = supabase.from('transactions').select('*').order('id').limit(1000);
+        const { data, error } = await (lastId ? query.gt('id', lastId) : query);
+        if (error) throw error;
+        if (!data?.length) return transactions;
+        transactions.push(...data as Transaction[]);
+        lastId = data[data.length - 1].id;
+    }
+}
+
 export const fetchAllData = async () => {
     if (!isSupabaseConfigured()) {
         return fetchLocalData();
     }
 
     try {
-        const [txRes, bgRes, catRes, memRes] = await Promise.all([
-            supabase.from('transactions').select('*'),
+        const [transactions, bgRes, catRes, memRes] = await Promise.all([
+            fetchCloudTransactions(),
             supabase.from('budgets').select('*'),
             supabase.from('categories').select('*'),
             supabase.from('members').select('*')
         ]);
 
-        if (txRes.error) throw txRes.error;
         if (bgRes.error) throw bgRes.error;
         if (catRes.error) throw catRes.error;
         if (memRes.error) throw memRes.error;
@@ -37,7 +49,7 @@ export const fetchAllData = async () => {
         const budgets = (bgRes.data && bgRes.data.length > 0) ? bgRes.data : DEFAULT_BUDGETS;
         
         return {
-            transactions: txRes.data as Transaction[] || [],
+            transactions,
             budgets: budgets as Budget[],
             categories: categories as CategoryItem[],
             members: memRes.data as Member[] || []
@@ -147,6 +159,64 @@ export const addTransactionToCloud = async (transaction: Transaction) => {
     const { error } = await supabase.from('transactions').insert(transaction);
     if (error) throw error;
 };
+
+export async function addImportedTransactionToLedger(transaction: Transaction): Promise<{
+    transaction: Transaction;
+    inserted: boolean;
+}> {
+    if (!isSupabaseConfigured()) {
+        return writeLocalTransactions(() => {
+            const { transactions } = fetchLocalData();
+            const existing = transactions.find((item: Transaction) => item.id === transaction.id);
+            if (existing) return { transaction: existing, inserted: false };
+            localStorage.setItem(LOCAL_KEYS.TRANSACTIONS, JSON.stringify([transaction, ...transactions]));
+            return { transaction, inserted: true };
+        });
+    }
+
+    const { data: inserted, error: insertError } = await supabase.from('transactions')
+        .upsert(transaction, { onConflict: 'id', ignoreDuplicates: true })
+        .select();
+    if (insertError) throw insertError;
+    if (inserted?.length) return { transaction: inserted[0] as Transaction, inserted: true };
+
+    const { data: existing, error: readError } = await supabase.from('transactions')
+        .select('*').eq('id', transaction.id).single();
+    if (readError) throw readError;
+    return { transaction: existing as Transaction, inserted: false };
+}
+
+export async function undoImportedTransactionFromLedger(transaction: Transaction): Promise<boolean> {
+    const { id, userId, userName, date, amount, type, category, description, tags } = transaction;
+    const originalFields = { userId, userName, date, amount, type, category, description };
+    if (!isSupabaseConfigured()) {
+        return writeLocalTransactions(() => {
+            const { transactions } = fetchLocalData();
+            const current = transactions.find((item: Transaction) => item.id === id);
+            if (!current) return true;
+            const unchanged = Object.entries(originalFields).every(([key, value]) => current[key as keyof typeof originalFields] === value)
+                && JSON.stringify(current.tags) === JSON.stringify(tags);
+            if (!unchanged) return false;
+            localStorage.setItem(LOCAL_KEYS.TRANSACTIONS, JSON.stringify(transactions.filter((item: Transaction) => item.id !== id)));
+            return true;
+        });
+    }
+
+    const deleteUnchanged = supabase.from('transactions').delete()
+        .match({ id, ...originalFields })
+        .not('tags', 'is', null)
+        .is(`tags->${tags.length}`, null);
+    // PostgREST supports element filters for arrays, JSON and JSONB.
+    for (const [index, tag] of tags.entries()) deleteUnchanged.eq(`tags->>${index}`, tag);
+    const { data: deleted, error: deleteError } = await deleteUnchanged.select('id');
+    if (deleteError) throw deleteError;
+    if (deleted?.length) return true;
+
+    const { data: current, error } = await supabase.from('transactions')
+        .select('id').eq('id', id).maybeSingle();
+    if (error) throw error;
+    return !current;
+}
 
 export const updateTransactionInCloud = async (transaction: Transaction) => {
     if (!isSupabaseConfigured()) {

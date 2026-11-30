@@ -1,0 +1,537 @@
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { ArrowLeft, ArrowRight, Check, CreditCard, FileUp, Pencil, RotateCcw, X } from 'lucide-react';
+import type { BankBillMapping, BankBillTable, BillReviewItem, BillSession, BillSource, ParsedBill } from '../billImportTypes';
+import type { CategoryItem, Transaction } from '../types';
+import { readBillFile, parseBankBill } from '../services/billParsing';
+import { createBillSession, findPossibleBillDuplicate } from '../services/billImportReview';
+import { readBillSession, writeBillSession } from '../services/billImportSession';
+import '../bill-import.css';
+
+const SOURCE_LABELS: Record<BillSource, string> = { wechat: '微信支付', alipay: '支付宝', bank: '银行卡' };
+const YUAN = new Intl.NumberFormat('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const progressError = '暂时无法保存本机导入进度，请重试。';
+
+interface BillImportProps {
+  memberId: string;
+  categories: CategoryItem[];
+  transactions: Transaction[];
+  onSave: (item: BillReviewItem) => Promise<{ transaction: Transaction; inserted: boolean }>;
+  onUndoSave: (item: BillReviewItem) => Promise<boolean>;
+  onClose: () => void;
+}
+
+type Screen = 'picker' | 'mapping' | 'summary' | 'review' | 'finish';
+type Operation = 'read' | 'save' | 'progress';
+
+function draftCount(session: BillSession) {
+  const counts = { pending: 0, saved: 0, skipped: 0, duplicate: session.repeated ?? 0, review: 0 };
+  for (const item of session.items) {
+    counts[item.decision]++;
+    if (item.decision === 'pending' && (item.reviewReason || item.possibleDuplicate || !item.category)) counts.review++;
+  }
+  return counts;
+}
+
+function updateDecision(session: BillSession, item: BillReviewItem, decision: BillReviewItem['decision']): BillSession {
+  return {
+    ...session,
+    items: session.items.map(row => row.id === item.id ? { ...item, decision } : row),
+    lastAction: decision === 'saved' || decision === 'skipped' ? { id: item.id, decision } : session.lastAction,
+  };
+}
+
+export function BillImport({ memberId, categories, transactions, onSave, onUndoSave, onClose }: BillImportProps) {
+  const titleId = useId();
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const working = useRef(false);
+  const transactionsRef = useRef(transactions);
+  transactionsRef.current = transactions;
+  const categoriesRef = useRef(categories);
+  categoriesRef.current = categories;
+
+  const [screen, setScreen] = useState<Screen>('picker');
+  const [session, setSession] = useState<BillSession | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [operation, setOperation] = useState<Operation | null>(null);
+  const [error, setError] = useState('');
+  const [file, setFile] = useState<File | null>(null);
+  const [needsPassword, setNeedsPassword] = useState(false);
+  const [password, setPassword] = useState('');
+  const [bankTable, setBankTable] = useState<BankBillTable | null>(null);
+  const [editing, setEditing] = useState<BillReviewItem | null>(null);
+  const [recovery, setRecovery] = useState<{ session: BillSession; screen?: Screen } | null>(null);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (dialog && !dialog.open) dialog.showModal();
+    return () => { if (dialog?.open) dialog.close(); };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    void readBillSession(memberId).then(previous => {
+      if (!active || !previous) return;
+      const recordedIds = new Set(transactionsRef.current.map(row => row.id));
+      const items = previous.items.map(item => item.decision === 'pending' && recordedIds.has(item.id)
+        ? { ...item, decision: 'duplicate' as const } : item);
+      setSession({ ...previous, items });
+      setScreen(items.some(item => item.decision === 'pending') ? 'review' : 'finish');
+    }).catch(() => {
+      if (active) setError('无法读取本机导入进度。请检查浏览器存储后重试。');
+    }).finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [memberId]);
+
+  const counts = useMemo(() => session && draftCount(session), [session]);
+  const current = useMemo(() => session?.items.find(item => item.decision === 'pending'), [session]);
+  const actualScreen = screen === 'review' && !current ? 'finish' : screen;
+  const possibleDuplicate = useMemo(() => !!current && (
+    current.possibleDuplicate || findPossibleBillDuplicate(current, transactions)
+  ), [current, transactions]);
+
+  async function run(kind: Operation, action: () => Promise<void>, fallback: string) {
+    if (working.current) return;
+    working.current = true;
+    setOperation(kind);
+    setError('');
+    try { await action(); }
+    catch (err) { setError(kind === 'read' && err instanceof Error ? err.message : fallback); }
+    finally { working.current = false; setOperation(null); }
+  }
+
+  async function persist(next: BillSession, target?: Screen): Promise<boolean> {
+    try { await writeBillSession(memberId, next); }
+    catch { setError(progressError); return false; }
+    setSession(next);
+    setRecovery(null);
+    if (target) setScreen(target);
+    return true;
+  }
+
+  async function acceptBill(bill: ParsedBill): Promise<boolean> {
+    if (counts?.pending && !window.confirm(`当前还有 ${counts.pending} 笔待审核。用新账单替换当前导入？`)) return false;
+    const next = createBillSession(bill, categoriesRef.current, transactionsRef.current);
+    if (!await persist(next, 'summary')) return false;
+    setBankTable(null);
+    setFile(null);
+    return true;
+  }
+
+  function openFile(selected: File, pass?: string) {
+    setFile(selected);
+    return run('read', async () => {
+      const result = await readBillFile(selected, pass);
+      if (result.kind === 'password') {
+        setNeedsPassword(true);
+        setPassword('');
+        if (result.incorrect) setError('密码有误，请核对账单的解压密码。');
+        return;
+      }
+      setNeedsPassword(false);
+      setPassword('');
+      if (result.kind === 'bank') {
+        setBankTable(result.table);
+        setScreen('mapping');
+        return;
+      }
+      await acceptBill(result.bill);
+    }, '无法读取账单，请重新选择文件。');
+  }
+
+  function resetPicker() {
+    setFile(null);
+    setBankTable(null);
+    setPassword('');
+    setNeedsPassword(false);
+    setError('');
+    setScreen('picker');
+  }
+
+  function close() {
+    if (working.current) return;
+    if (editing) {
+      setEditing(null);
+      setError('');
+    } else onClose();
+  }
+
+  function decide(decision: 'saved' | 'skipped') {
+    if (!session || !current || working.current || recovery) return;
+    if (transactionsRef.current.some(row => row.id === current.id)) {
+      void run('progress', async () => { await persist(updateDecision(session, current, 'duplicate')); }, progressError);
+      return;
+    }
+    if (decision === 'saved') {
+      if (current.reviewOnly) {
+        setError(current.reviewReason || '这条退款流水请在原消费中核对。');
+        return;
+      }
+      if (!categories.some(category => category.type === 'expense' && category.name === current.category)) {
+        setError('请选择分类后再入账。');
+        setEditing(current);
+        return;
+      }
+    }
+    void run(decision === 'saved' ? 'save' : 'progress', async () => {
+      const result = decision === 'saved' ? await onSave(current) : null;
+      const next = updateDecision(session, current, result?.inserted === false ? 'duplicate' : decision);
+      if (!await persist(next) && result) setRecovery({ session: next });
+    }, decision === 'saved' ? '入账失败，账单还在当前卡片。请重试。' : progressError);
+  }
+
+  function undo() {
+    if (!session?.lastAction || working.current || recovery) return;
+    const action = session.lastAction;
+    const row = session.items.find(item => item.id === action.id && item.decision === action.decision);
+    if (!row) return;
+    void run('progress', async () => {
+      if (action.decision === 'saved' && !await onUndoSave(row)) {
+        if (await persist({ ...session, lastAction: undefined })) setError('这笔账已在账本中变更，请从账本核对。');
+        return;
+      }
+      const next = { ...updateDecision(session, row, 'pending'), lastAction: undefined };
+      if (!await persist(next, 'review') && action.decision === 'saved') {
+        setRecovery({ session: next, screen: 'review' });
+      }
+    }, '撤销失败，请重试。');
+  }
+
+  const title = actualScreen === 'review' ? '审核账单' : '导入账单';
+  const busy = operation !== null;
+  const excluded = session ? session.excluded.income + session.excluded.nonExpense + session.excluded.invalid : 0;
+
+  return (
+    <dialog ref={dialogRef} className="bill-import" aria-labelledby={titleId} onCancel={event => { event.preventDefault(); close(); }}>
+      <div className="bill-layout" inert={!!editing}>
+        <header className="bill-header">
+          <div className="bill-width">
+            <button type="button" className="bill-icon-action" aria-label="返回账本" disabled={busy} onClick={close}><ArrowLeft size={21} /></button>
+            <h1 id={titleId}>{title}</h1>
+            {(actualScreen === 'review' || actualScreen === 'finish') && session?.lastAction && (
+              <button type="button" className="bill-icon-action" disabled={busy || !!recovery} onClick={undo}><RotateCcw size={16} />撤销</button>
+            )}
+          </div>
+        </header>
+        <main className="bill-body" aria-busy={loading || busy}>
+          {loading && <p className="bill-width bill-flow" role="status">正在读取导入进度…</p>}
+          {!loading && actualScreen === 'picker' && (
+            <div className="bill-width bill-flow">
+              <h2>选择账单文件</h2>
+              <p className="bill-help">微信 XLSX、支付宝 ZIP 或 CSV、银行卡 XLSX 或 CSV。</p>
+              <input ref={fileInput} type="file" hidden accept=".xlsx,.csv,.zip" onChange={event => {
+                const selected = event.currentTarget.files?.[0];
+                event.currentTarget.value = '';
+                if (!selected || working.current) return;
+                setNeedsPassword(false);
+                setPassword('');
+                void openFile(selected);
+              }} />
+              <div className="bill-upload">
+                <button type="button" className="bill-action bill-primary" disabled={busy} onClick={() => fileInput.current?.click()}>
+                  <FileUp size={19} />{operation === 'read' ? '正在读取账单…' : '从手机选择文件'}
+                </button>
+              </div>
+              {file && <p className="bill-name">{file.name}</p>}
+              {needsPassword && file && (
+                <form className="bill-fields" onSubmit={event => { event.preventDefault(); void openFile(file, password); }}>
+                  <label className="bill-label">ZIP 解压密码
+                    <input type="password" autoComplete="off" required value={password} onChange={event => setPassword(event.target.value)} disabled={busy} />
+                  </label>
+                  <button className="bill-action" type="submit" disabled={busy || !password}>解压并识别</button>
+                </form>
+              )}
+              {error && <p className="bill-alert" role="alert">{error}</p>}
+              {!needsPassword && file && error && <button type="button" className="bill-text-action" disabled={busy} onClick={() => void openFile(file)}>重新读取此文件</button>}
+              {session && <button type="button" className="bill-text-action" disabled={busy} onClick={() => { setError(''); setScreen(counts?.pending ? 'review' : 'finish'); }}>查看上次导入</button>}
+            </div>
+          )}
+          {actualScreen === 'mapping' && bankTable && (
+            <div className="bill-width bill-flow">
+              <h2>匹配银行卡账单列</h2>
+              <p className="bill-name">{bankTable.fileName}</p>
+              <BankMappingForm table={bankTable} busy={busy} onSubmit={mapping => {
+                void run('read', async () => {
+                  if (!await acceptBill(parseBankBill(bankTable, mapping))) return;
+                  try { localStorage.setItem(`bill-column-mapping:${bankTable.headerKey}`, JSON.stringify(mapping)); }
+                  catch { /* This import is already stored and can continue. */ }
+                }, '无法按所选列读取银行卡账单。');
+              }} />
+              {error && <p className="bill-alert" role="alert">{error}</p>}
+              <button type="button" className="bill-text-action" disabled={busy} onClick={resetPicker}>选其他文件</button>
+            </div>
+          )}
+          {session && counts && (actualScreen === 'summary' || actualScreen === 'finish') && (
+            <div className="bill-width bill-flow">
+              <h2>{actualScreen === 'finish' ? '导入结果' : `${SOURCE_LABELS[session.source]}账单`}</h2>
+              <p className="bill-name">{session.fileName}</p>
+              {session.dateRange && <p className="bill-help">{session.dateRange[0]} 至 {session.dateRange[1]}</p>}
+              <dl className="bill-counts">
+                <div><dt>识别到的流水</dt><dd>{session.total} 笔</dd></div>
+                {actualScreen === 'summary' && <div><dt>待审核</dt><dd>{counts.pending} 笔</dd></div>}
+                {actualScreen === 'summary' && counts.review > 0 && <div><dt>其中需核对</dt><dd>{counts.review} 笔</dd></div>}
+                {(actualScreen === 'finish' || counts.saved > 0) && <div><dt>已入账</dt><dd>{counts.saved} 笔</dd></div>}
+                {(actualScreen === 'finish' || counts.skipped > 0) && <div><dt>已手动跳过</dt><dd>{counts.skipped} 笔</dd></div>}
+                <div><dt>重复流水</dt><dd>{counts.duplicate} 笔</dd></div>
+                {excluded > 0 && <div><dt>自动排除</dt><dd>{excluded} 笔</dd></div>}
+              </dl>
+              {excluded > 0 && <details className="bill-excluded">
+                <summary>查看排除原因</summary>
+                <ul>
+                  {session.excluded.income > 0 && <li>收入 {session.excluded.income} 笔</li>}
+                  {session.excluded.nonExpense > 0 && <li>非消费或已全额退款 {session.excluded.nonExpense} 笔</li>}
+                  {session.excluded.invalid > 0 && <li>日期、金额或收支方向无法读取 {session.excluded.invalid} 笔</li>}
+                </ul>
+              </details>}
+              {error && <p className="bill-alert" role="alert">{error}</p>}
+              {actualScreen === 'summary' && counts.pending === 0 && <p className="bill-status">这份账单没有待审核的支出。</p>}
+            </div>
+          )}
+          {actualScreen === 'review' && current && session && counts && (
+            <div className="bill-width bill-review-space">
+              <div className="bill-progress">
+                <span><strong>第 {session.items.length - counts.pending + 1} / {session.items.length} 笔</strong></span>
+                <button type="button" className="bill-progress-link" disabled={busy || !!recovery} onClick={() => { setError(''); setScreen('summary'); }}>本次账单</button>
+              </div>
+              <progress value={session.items.length - counts.pending} max={session.items.length} aria-label="账单审核进度" />
+              <div className="bill-stage" key={current.id}>
+                <SwipeBillCard item={current} possibleDuplicate={possibleDuplicate} disabled={busy || !!recovery} onDecision={decide}
+                  onEdit={() => { if (!current.reviewOnly) { setError(''); setEditing(current); } }} />
+                <p className="bill-card-hint">{current.reviewOnly ? '左滑跳过此流水' : '左滑跳过 · 右滑入账 · 点按编辑'}</p>
+                {error && !editing && <p className="bill-alert" role="alert">{error}</p>}
+              </div>
+            </div>
+          )}
+        </main>
+        {recovery ? (
+          <footer className="bill-footer"><div className="bill-width">
+            <button type="button" className="bill-action bill-primary" disabled={busy} onClick={() => void run('progress', async () => {
+              await persist(recovery.session, recovery.screen);
+            }, progressError)}>重试保存进度</button>
+          </div></footer>
+        ) : actualScreen === 'review' && current ? (
+          <footer className="bill-footer"><div className="bill-width bill-review-actions">
+            <button type="button" className="bill-action" disabled={busy} onClick={() => decide('skipped')}><ArrowLeft size={19} />跳过</button>
+            <button type="button" className="bill-action bill-primary" disabled={busy || current.reviewOnly} onClick={() => decide('saved')}>
+              {operation === 'save' ? '正在入账…' : <>入账<ArrowRight size={19} /></>}
+            </button>
+          </div></footer>
+        ) : (actualScreen === 'summary' || actualScreen === 'finish') && counts && (
+          <footer className="bill-footer"><div className="bill-width">
+            {actualScreen === 'summary' && counts.pending > 0
+              ? <button type="button" className="bill-action bill-primary" onClick={() => { setError(''); setScreen('review'); }}>开始审核<ArrowRight size={19} /></button>
+              : <button type="button" className="bill-action bill-primary" onClick={onClose}><Check size={19} />返回账本</button>}
+            <button type="button" className="bill-text-action" onClick={resetPicker}>选其他文件</button>
+          </div></footer>
+        )}
+      </div>
+      {editing && session && (
+        <DraftEditor item={editing} categories={categories} busy={busy} error={error} onClose={close} onSubmit={updated => {
+          void run('progress', async () => {
+            const next = { ...session, items: session.items.map(item => item.id === updated.id ? updated : item) };
+            if (await persist(next)) setEditing(null);
+          }, progressError);
+        }} />
+      )}
+    </dialog>
+  );
+}
+
+interface SwipeBillCardProps {
+  item: BillReviewItem;
+  possibleDuplicate: boolean;
+  disabled: boolean;
+  onDecision: (decision: 'saved' | 'skipped') => void;
+  onEdit: () => void;
+}
+
+function SwipeBillCard({ item, possibleDuplicate, disabled, onDecision, onEdit }: SwipeBillCardProps) {
+  const gesture = useRef<{ id: number; x: number; y: number; moved: boolean; horizontal?: boolean } | null>(null);
+  const suppressClick = useRef(false);
+  const [drag, setDrag] = useState(0);
+  const [dragging, setDragging] = useState(false);
+  const threshold = 64;
+
+  function finish(event: React.PointerEvent<HTMLButtonElement>, cancelled = false) {
+    const start = gesture.current;
+    if (!start || start.id !== event.pointerId) return;
+    gesture.current = null;
+    setDrag(0);
+    setDragging(false);
+    const dx = event.clientX - start.x;
+    const dy = event.clientY - start.y;
+    const horizontal = start.horizontal ?? Math.abs(dx) > Math.abs(dy) * 1.15;
+    suppressClick.current = start.moved || cancelled || Math.max(Math.abs(dx), Math.abs(dy)) >= 8;
+    if (!cancelled && horizontal && Math.abs(dx) >= threshold) {
+      onDecision(dx > 0 ? 'saved' : 'skipped');
+    }
+  }
+
+  return (
+    <button type="button" className="bill-card" disabled={disabled} data-dragging={dragging || undefined}
+      style={{ '--bill-swipe': `${drag}px`, '--bill-tilt': `${drag / 23}deg` } as React.CSSProperties}
+      onPointerDown={event => {
+        if (!event.isPrimary || event.button !== 0) return;
+        suppressClick.current = false;
+        gesture.current = { id: event.pointerId, x: event.clientX, y: event.clientY, moved: false };
+        event.currentTarget.setPointerCapture(event.pointerId);
+      }}
+      onPointerMove={event => {
+        const start = gesture.current;
+        if (!start || start.id !== event.pointerId) return;
+        const dx = event.clientX - start.x;
+        const dy = event.clientY - start.y;
+        if (!start.moved && Math.max(Math.abs(dx), Math.abs(dy)) >= 8) {
+          start.moved = true;
+          start.horizontal = Math.abs(dx) > Math.abs(dy) * 1.15;
+        }
+        if (start.horizontal) { setDragging(true); setDrag(Math.max(-135, Math.min(dx, 135))); }
+      }}
+      onPointerUp={event => finish(event)} onPointerCancel={event => finish(event, true)} onLostPointerCapture={event => finish(event, true)}
+      onClick={event => {
+        if (event.detail === 0 || !suppressClick.current) onEdit();
+        suppressClick.current = false;
+      }}>
+      <span className="bill-card-source"><CreditCard size={15} />{SOURCE_LABELS[item.source]}{item.reviewOnly && ' · 退款待核对'}</span>
+      <span className="bill-card-amount">¥{YUAN.format(item.amountCents / 100)}</span>
+      <span className="bill-card-merchant">{item.merchant || item.description || '未提供交易对方'}</span>
+      <span className="bill-card-when">{item.date}{item.time && ` ${item.time}`}</span>
+      {item.description && item.description !== item.merchant && <span className="bill-card-detail">{item.description}</span>}
+      {item.reviewReason && <span className="bill-card-note">{item.reviewReason}</span>}
+      {possibleDuplicate && <span className="bill-card-note">可能和账本里的记录重复，入账前请核对。</span>}
+      <span className="bill-card-classification">
+        <span>{item.reviewOnly ? '请核对原消费' : item.category || '待选分类'}</span>
+        {!item.reviewOnly && <span><Pencil size={15} />编辑</span>}
+      </span>
+      {Math.abs(drag) > 20 && <span className="bill-swipe-label" aria-hidden="true" data-side={drag < 0 ? 'left' : 'right'}>
+        {drag < 0 ? '跳过' : item.reviewOnly ? '需核对' : '入账'}
+      </span>}
+    </button>
+  );
+}
+
+const BANK_FIELDS = [
+  { key: 'date', label: '日期或交易时间', guess: /交易(日期|时间)|记账日期|入账日期|日期|date|time/i, required: true },
+  { key: 'amount', label: '金额', guess: /^(交易|发生|本次)?金额|amount|借方发生额|支出金额|扣款金额/i, required: true },
+  { key: 'description', label: '摘要或商家', guess: /商户|商家|摘要|交易对方|交易描述|备注|说明|description|merchant/i, required: true },
+  { key: 'direction', label: '收支方向', guess: /收支|收\/支|方向|借贷标志|借贷标识|direction|debit.?credit/i, required: false },
+  { key: 'transactionId', label: '交易流水号（选填）', guess: /交易单号|流水号|订单号|transaction.?id/i, required: false },
+] as const;
+
+function BankMappingForm({ table, busy, onSubmit }: {
+  table: BankBillTable;
+  busy: boolean;
+  onSubmit: (mapping: BankBillMapping) => void;
+}) {
+  const fieldId = useId();
+  const [remembered] = useState<Partial<BankBillMapping>>(() => {
+    try { return JSON.parse(localStorage.getItem(`bill-column-mapping:${table.headerKey}`) ?? '{}') ?? {}; }
+    catch { return {}; }
+  });
+  const [columns, setColumns] = useState(() => Object.fromEntries(BANK_FIELDS.map(field => {
+    const stored = remembered[field.key];
+    const found = table.headers.findIndex(header => field.guess.test(header));
+    const index = Number.isInteger(stored) && stored! >= 0 && stored! < table.headers.length ? stored! : found;
+    return [field.key, index < 0 ? '' : String(index)];
+  })));
+  const [amountMode, setAmountMode] = useState<BankBillMapping['amountMode']>(() => (
+    remembered.amountMode === 'negative-expense' || remembered.amountMode === 'positive-expense' ? remembered.amountMode : undefined
+  ));
+  const [error, setError] = useState('');
+
+  return (
+    <form className="bill-fields" onSubmit={event => {
+      event.preventDefault();
+      const selected = Object.values(columns).filter(value => value !== '');
+      if (new Set(selected).size !== selected.length) { setError('每个字段请选择不同的列。'); return; }
+      setError('');
+      onSubmit({
+        date: Number(columns.date),
+        amount: Number(columns.amount),
+        description: Number(columns.description),
+        direction: columns.direction === '' ? undefined : Number(columns.direction),
+        transactionId: columns.transactionId === '' ? undefined : Number(columns.transactionId),
+        amountMode: columns.direction === '' ? amountMode : undefined,
+      });
+    }}>
+      {BANK_FIELDS.map(field => (
+        <label key={field.key} className="bill-label">
+          <span id={`${fieldId}-${field.key}`}>{field.label}</span>
+          <select aria-labelledby={`${fieldId}-${field.key}`} required={field.required} disabled={busy} value={columns[field.key]} onChange={event => setColumns({ ...columns, [field.key]: event.target.value })}>
+            <option value="">{field.key === 'direction' ? '通过金额正负判断' : field.required ? '选择对应列' : '无对应列'}</option>
+            {table.headers.map((name, index) => <option key={index} value={index}>{name || `第 ${index + 1} 列`}</option>)}
+          </select>
+        </label>
+      ))}
+      {columns.direction === '' && (
+        <label className="bill-label">
+          <span id={`${fieldId}-amount-mode`}>支出金额的写法</span>
+          <select aria-labelledby={`${fieldId}-amount-mode`} required disabled={busy} value={amountMode || ''} onChange={event => setAmountMode(event.target.value as BankBillMapping['amountMode'])}>
+            <option value="">选择支出的正负号</option>
+            <option value="negative-expense">负数表示支出</option>
+            <option value="positive-expense">正数表示支出</option>
+          </select>
+        </label>
+      )}
+      {error && <p className="bill-alert" role="alert">{error}</p>}
+      <button type="submit" className="bill-action bill-primary" disabled={busy}>{busy ? '正在识别…' : '确认并识别'}</button>
+    </form>
+  );
+}
+
+function DraftEditor({ item, categories, busy, error, onClose, onSubmit }: {
+  item: BillReviewItem;
+  categories: CategoryItem[];
+  busy: boolean;
+  error: string;
+  onClose: () => void;
+  onSubmit: (item: BillReviewItem) => void;
+}) {
+  const titleId = useId();
+  const [amount, setAmount] = useState((item.amountCents / 100).toFixed(2));
+  const [date, setDate] = useState(item.date);
+  const [time, setTime] = useState(item.time);
+  const [merchant, setMerchant] = useState(item.merchant);
+  const [description, setDescription] = useState(item.description);
+  const expenseCategories = categories.filter(category => category.type === 'expense');
+  const [category, setCategory] = useState(expenseCategories.some(candidate => candidate.name === item.category) ? item.category : '');
+  const [validation, setValidation] = useState('');
+
+  return (
+    <div className="bill-sheet-scrim" onClick={event => { if (event.target === event.currentTarget && !busy) onClose(); }}>
+      <form className="bill-edit" role="dialog" aria-modal="true" aria-labelledby={titleId} onSubmit={event => {
+        event.preventDefault();
+        const decimal = /^(\d+)(?:[.,](\d{1,2}))?$/.exec(amount.trim());
+        const cents = decimal ? Number(decimal[1]) * 100 + Number((decimal[2] ?? '').padEnd(2, '0')) : 0;
+        if (!Number.isSafeInteger(cents) || cents <= 0) { setValidation('请输入大于零的金额，最多两位小数。'); return; }
+        setValidation('');
+        onSubmit({
+          ...item, date, time: time.length === 5 ? `${time}:00` : time,
+          amountCents: cents, merchant: merchant.trim(), description: description.trim(), category,
+          tags: category === item.category ? item.tags : [],
+        });
+      }}>
+        <header className="bill-edit-header">
+          <h2 id={titleId}>编辑账单卡片</h2>
+          <button autoFocus type="button" className="bill-icon-action" aria-label="关闭编辑" disabled={busy} onClick={onClose}><X size={21} /></button>
+        </header>
+        <div className="bill-fields">
+          <label className="bill-label">金额（元）<input inputMode="decimal" required value={amount} onChange={event => setAmount(event.target.value)} disabled={busy} /></label>
+          <div className="bill-field-pair">
+            <label className="bill-label">日期<input type="date" required value={date} onChange={event => setDate(event.target.value)} disabled={busy} /></label>
+            <label className="bill-label">时间<input type="time" step="1" value={time} onChange={event => setTime(event.target.value)} disabled={busy} /></label>
+          </div>
+          <label className="bill-label"><span id={`${titleId}-category`}>消费分类</span><select aria-labelledby={`${titleId}-category`} value={category} onChange={event => setCategory(event.target.value)} disabled={busy}>
+            <option value="">选择分类</option>
+            {expenseCategories.map(candidate => <option key={candidate.id} value={candidate.name}>{candidate.name}</option>)}
+          </select></label>
+          <label className="bill-label">交易对方<input value={merchant} onChange={event => setMerchant(event.target.value)} disabled={busy} /></label>
+          <label className="bill-label">备注<textarea value={description} onChange={event => setDescription(event.target.value)} disabled={busy} /></label>
+        </div>
+        {(validation || error) && <p className="bill-alert" role="alert">{validation || error}</p>}
+        <button type="submit" className="bill-action bill-primary" disabled={busy}>{busy ? '正在保存…' : '应用修改'}</button>
+      </form>
+    </div>
+  );
+}
