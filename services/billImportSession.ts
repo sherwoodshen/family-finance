@@ -32,11 +32,26 @@ async function runSessionRequest<T>(
     }
 }
 
-export async function readBillSession(memberId: string): Promise<BillSession | null> {
-    const session = await runSessionRequest<BillSession | undefined>('readonly', store => store.get(memberId));
-    return session ?? null;
+function toSessions(value: BillSession | BillSession[] | undefined): BillSession[] {
+    if (Array.isArray(value)) return value;
+    return value ? [{ ...value, id: value.id || 'legacy' }] : [];
 }
 
-export async function writeBillSession(memberId: string, session: BillSession): Promise<void> {
-    await runSessionRequest('readwrite', store => store.put(session, memberId));
+export async function readBillSessions(memberId: string): Promise<BillSession[]> {
+    const stored = await runSessionRequest<BillSession | BillSession[] | undefined>('readonly', store => store.get(memberId));
+    return toSessions(stored);
+}
+
+export async function writeBillSession(memberId: string, session: BillSession): Promise<BillSession[]> {
+    let pending: BillSession[] = [];
+    await runSessionRequest('readwrite', store => {
+        const request = store.get(memberId);
+        request.onsuccess = () => {
+            pending = toSessions(request.result).filter(batch => batch.id !== session.id && batch.items.some(item => item.decision === 'pending'));
+            if (session.items.some(item => item.decision === 'pending')) pending.unshift(session);
+            store.put(pending, memberId);
+        };
+        return request;
+    });
+    return pending;
 }

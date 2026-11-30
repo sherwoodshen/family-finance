@@ -221,11 +221,11 @@ const App: React.FC = () => {
   const handleSaveBillItem = async (item: BillReviewItem) => {
     if (!currentUser) throw new Error('请选择身份后再记账。');
     if (item.reviewOnly) throw new Error('这笔流水需要与原订单核对。');
-    if (!categories.some(category => category.type === 'expense' && category.name === item.category)) {
-      throw new Error('请选择支出分类。');
+    if (!categories.some(category => category.type === item.type && category.name === item.category)) {
+      throw new Error('请选择对应的收支分类。');
     }
     if (!Number.isSafeInteger(item.amountCents) || item.amountCents <= 0) {
-      throw new Error('请输入有效的支出金额。');
+      throw new Error('请输入有效的交易金额。');
     }
     const date = new Date(`${item.date}T00:00:00Z`);
     if (Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== item.date) {
@@ -300,6 +300,17 @@ const App: React.FC = () => {
     });
     setCategories(updatedCategories);
     safeAction(async () => saveCategoriesToCloud(updatedCategories));
+  };
+
+  const saveBillCategoryTag = async (categoryId: string, tag: string) => {
+    const category = categories.find(item => item.id === categoryId);
+    if (!category) throw new Error('这个分类已不存在。');
+    if (category.subTags?.includes(tag)) return;
+
+    const addTag = (items: CategoryItem[]) => items.map(item => item.id === categoryId
+      ? { ...item, subTags: [...new Set([...(item.subTags ?? []), tag])] } : item);
+    await saveCategoriesToCloud(addTag(categories));
+    setCategories(addTag);
   };
 
   const handleSaveBudgets = (newBudgets: Budget[]) => {
@@ -529,9 +540,11 @@ alter table categories add column if not exists "subTags" text[];`}
               key={currentUser.id}
               memberId={currentUser.id}
               categories={categories}
+              budgets={budgets}
               transactions={transactions}
               onSave={handleSaveBillItem}
               onUndoSave={handleUndoBillItem}
+              onAddTag={saveBillCategoryTag}
               onClose={closeBillImport}
             />
           </Suspense>

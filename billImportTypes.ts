@@ -1,3 +1,5 @@
+import type { TransactionType } from './types';
+
 export type BillSource = 'wechat' | 'alipay' | 'bank';
 
 export interface BillDraft {
@@ -6,6 +8,7 @@ export interface BillDraft {
   date: string;
   time: string;
   amountCents: number;
+  type: TransactionType;
   merchant: string;
   description: string;
   providerCategory: string;
@@ -57,6 +60,7 @@ export interface BillReviewItem extends BillDraft {
 }
 
 export interface BillSession {
+  id: string;
   fileName: string;
   source: BillSource;
   total: number;

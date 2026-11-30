@@ -223,8 +223,8 @@ function platformBill(fileName: string, rows: Row[], indexes: NonNullable<Return
       bill.excluded.nonExpense++;
       continue;
     }
-    if (!isRefund && direction !== 'expense') {
-      bill.excluded[direction === 'income' ? 'income' : direction === 'neither' ? 'nonExpense' : 'invalid']++;
+    if (!isRefund && direction !== 'expense' && direction !== 'income') {
+      bill.excluded[direction === 'neither' ? 'nonExpense' : 'invalid']++;
       continue;
     }
 
@@ -242,6 +242,7 @@ function platformBill(fileName: string, rows: Row[], indexes: NonNullable<Return
       ...timestamp,
       id: draftId(indexes.source, row[indexes.id], [timestamp.date, timestamp.time, cents, merchant, description, category], occurrences),
       source: indexes.source,
+      type: isRefund ? 'income' : direction === 'income' ? 'income' : 'expense',
       amountCents,
       merchant,
       description,
@@ -257,7 +258,7 @@ function platformBill(fileName: string, rows: Row[], indexes: NonNullable<Return
       draft.reviewOnly = true;
       draft.reviewReason = '退款金额待核对，请核对原账目后再记录净支出。';
     } else if (transfer.test(category)) {
-      draft.reviewReason = '这是转账或红包，请确认是否计入支出。';
+      draft.reviewReason = '这是转账或红包，请确认是否计入账本。';
     }
     bill.drafts.push(draft);
   }
@@ -332,8 +333,8 @@ export function parseBankBill(table: BankBillTable, mapping: BankBillMapping): P
       bill.excluded.nonExpense++;
       continue;
     }
-    if (!isRefund && direction !== 'expense') {
-      bill.excluded[direction === 'income' ? 'income' : 'invalid']++;
+    if (!isRefund && direction !== 'expense' && direction !== 'income') {
+      bill.excluded.invalid++;
       continue;
     }
 
@@ -344,6 +345,7 @@ export function parseBankBill(table: BankBillTable, mapping: BankBillMapping): P
       ...timestamp,
       id: draftId('bank', id, [timestamp.date, timestamp.time, cents, description], occurrences, scope),
       source: 'bank',
+      type: isRefund ? 'income' : direction === 'income' ? 'income' : 'expense',
       amountCents: Math.abs(cents),
       merchant: description,
       description,
@@ -353,7 +355,7 @@ export function parseBankBill(table: BankBillTable, mapping: BankBillMapping): P
       draft.reviewOnly = true;
       draft.reviewReason = '这笔退款未匹配原消费，请在原账目中核对。';
     } else if (transfer.test(description)) {
-      draft.reviewReason = '这是银行转账，请确认是否计入支出。';
+      draft.reviewReason = '这是银行转账，请确认是否计入账本。';
     }
     bill.drafts.push(draft);
   }

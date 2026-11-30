@@ -86,7 +86,10 @@ export const saveBudgetsToCloud = async (budgets: Budget[]) => {
 };
 
 export const saveCategoriesToCloud = async (categories: CategoryItem[]) => {
-    if (!isSupabaseConfigured()) return;
+    if (!isSupabaseConfigured()) {
+        localStorage.setItem(LOCAL_KEYS.CATEGORIES, JSON.stringify(categories));
+        return;
+    }
     
     // 关键修复：清洗数据，确保 subTags 不会是 undefined
     const cleanedCategories = categories.map(c => ({
