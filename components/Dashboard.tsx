@@ -11,14 +11,24 @@ interface DashboardProps {
   viewMode: 'month' | 'year';
   members: Member[];
   selectedMemberId: string | 'all';
+  selectedCategory: string;
+  selectedTag: string;
+}
+
+export function matchesAnalysisFilters(transaction: Transaction, memberId: string, category: string, tag: string) {
+  return (memberId === 'all' || transaction.userId === memberId)
+    && (!category || transaction.category === category)
+    && (!tag || (transaction.tags ?? []).includes(tag));
 }
 
 const COLORS = ['#8884d8', '#82ca9d', '#ffc658', '#ff8042', '#a4de6c', '#d0ed57', '#83a6ed', '#8dd1e1'];
+const yuan = new Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'CNY' });
 
 export const Dashboard: React.FC<DashboardProps> = ({ 
-  transactions, budgets, currentDateStr, viewMode, selectedMemberId, members 
+  transactions, budgets, currentDateStr, viewMode, selectedMemberId, selectedCategory, selectedTag
 }) => {
   const [compositionView, setCompositionView] = useState<'category' | 'tag'>('category');
+  const [chartView, setChartView] = useState<'trend' | 'composition'>('trend');
   
   // 1. Filter Transactions based on ViewMode and Member
   const filteredTransactions = useMemo(() => {
@@ -33,26 +43,13 @@ export const Dashboard: React.FC<DashboardProps> = ({
       filtered = filtered.filter(t => t.date.startsWith(year));
     }
 
-    // Filter by Member
-    if (selectedMemberId !== 'all') {
-      filtered = filtered.filter(t => t.userId === selectedMemberId);
-    }
-
-    return filtered;
-  }, [transactions, currentDateStr, viewMode, selectedMemberId]);
+    return filtered.filter(t => matchesAnalysisFilters(t, selectedMemberId, selectedCategory, selectedTag));
+  }, [transactions, currentDateStr, viewMode, selectedMemberId, selectedCategory, selectedTag]);
 
   // 2. Calculate Stats
-  const stats = useMemo(() => {
-    const income = filteredTransactions
-      .filter(t => t.type === 'income')
-      .reduce((acc, curr) => acc + curr.amount, 0);
-    
-    const expense = filteredTransactions
-      .filter(t => t.type === 'expense')
-      .reduce((acc, curr) => acc + curr.amount, 0);
-
-    return { income, expense, balance: income - expense };
-  }, [filteredTransactions]);
+  const expense = useMemo(() => filteredTransactions
+    .filter(t => t.type === 'expense')
+    .reduce((sum, transaction) => sum + transaction.amount, 0), [filteredTransactions]);
 
   // 3. Category Data for Pie Chart
   const categoryData = useMemo(() => {
@@ -166,37 +163,16 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
   return (
     <div className="space-y-6 mb-8">
-      {/* 1. Key Metrics */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-        <GlassCard className="flex items-center gap-4 text-green-700 bg-green-50/30">
-          <div className="p-3 bg-green-200/50 rounded-full"><TrendingUp size={24} /></div>
-          <div>
-            <p className="text-sm opacity-70">{viewMode === 'month' ? '本月' : '本年'}收入</p>
-            <p className="text-2xl font-bold">¥{stats.income.toFixed(2)}</p>
-          </div>
-        </GlassCard>
-
-        <GlassCard className="flex items-center gap-4 text-red-700 bg-red-50/30">
-          <div className="p-3 bg-red-200/50 rounded-full"><TrendingDown size={24} /></div>
-          <div>
-            <p className="text-sm opacity-70">{viewMode === 'month' ? '本月' : '本年'}支出</p>
-            <p className="text-2xl font-bold">¥{stats.expense.toFixed(2)}</p>
-          </div>
-        </GlassCard>
-
-        <GlassCard className="flex items-center gap-4 text-indigo-700 bg-indigo-50/30">
-          <div className="p-3 bg-indigo-200/50 rounded-full"><Wallet size={24} /></div>
-          <div>
-            <p className="text-sm opacity-70">结余</p>
-            <p className="text-2xl font-bold">¥{stats.balance.toFixed(2)}</p>
-          </div>
-        </GlassCard>
+      <section className="ledger-analysis-hero" aria-label="支出总额">
+        <p>{viewMode === 'month' ? '本月支出' : '本年支出'}</p>
+        <strong>{yuan.format(expense)}</strong>
+      </section>
+      <div className="ledger-segment ledger-analysis-tabs" aria-label="分析图表">
+        <button type="button" aria-pressed={chartView === 'trend'} onClick={() => setChartView('trend')}>收支趋势</button>
+        <button type="button" aria-pressed={chartView === 'composition'} onClick={() => setChartView('composition')}>支出构成</button>
       </div>
-
-      {/* 2. Charts Row */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        
-        {/* Trend Chart */}
+      <div className="ledger-analysis-chart">
+        {chartView === 'trend' ? (
         <GlassCard title={viewMode === 'month' ? "当月收支趋势" : "年度收支趋势"}>
           <div className="h-[300px] w-full">
             <ResponsiveContainer width="100%" height="100%">
@@ -221,7 +197,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
           </div>
         </GlassCard>
 
-        {/* Composition Chart (Pie/Bar) */}
+        ) : (
         <GlassCard 
             title="支出构成"
             action={
@@ -264,7 +240,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                             <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
                           ))}
                         </Pie>
-                        <RechartsTooltip formatter={(value: number) => `¥${value}`} />
+                        <RechartsTooltip formatter={(value: number) => yuan.format(value)} />
                       </PieChart>
                     </ResponsiveContainer>
                   </div>
@@ -277,7 +253,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                               <span className="w-3 h-3 rounded-full" style={{ backgroundColor: COLORS[index % COLORS.length] }}></span>
                               <span className="text-gray-700">{item.name}</span>
                             </div>
-                            <span className="font-mono text-gray-600">¥{item.value}</span>
+                            <span className="font-mono text-gray-600">{yuan.format(item.value)}</span>
                           </div>
                         ))}
                      </div>
@@ -296,6 +272,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     <p className="text-xs text-gray-400 mb-2 text-center">
                         {viewMode === 'month' ? '当月' : '本年'}标签统计 (前10名)
                     </p>
+                    <p className="mb-2 text-center text-xs text-gray-600">同一笔账可以有多个标签，标签金额不可相加。</p>
                     <div className="flex-1">
                         <ResponsiveContainer width="100%" height="100%">
                         <BarChart layout="vertical" data={tagData} margin={{ top: 5, right: 30, left: 20, bottom: 5 }}>
@@ -312,7 +289,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                             <RechartsTooltip 
                                 cursor={{fill: 'rgba(0,0,0,0.05)'}}
                                 contentStyle={{ backgroundColor: 'rgba(255,255,255,0.9)', borderRadius: '12px', border: 'none', boxShadow: '0 4px 12px rgba(0,0,0,0.1)' }}
-                                formatter={(value: number) => [`¥${value}`, '支出']}
+                                formatter={(value: number) => [yuan.format(value), '支出']}
                             />
                             <Bar dataKey="value" radius={[0, 4, 4, 0]} barSize={16}>
                                 {
@@ -334,11 +311,12 @@ export const Dashboard: React.FC<DashboardProps> = ({
               )
           )}
         </GlassCard>
+        )}
       </div>
 
-      {/* 3. Budget Progress */}
-      <GlassCard 
-        title="年度预算执行 (全家)" 
+      <details className="ledger-analysis-disclosure">
+        <summary>全家年度预算 <span>{totalBudgetStats.percentage.toFixed(1)}%</span></summary>
+        <GlassCard
         className="overflow-hidden"
         action={
             <div className="flex flex-col items-end">
@@ -417,7 +395,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
               );
             })}
          </div>
-      </GlassCard>
+        </GlassCard>
+      </details>
     </div>
   );
 };

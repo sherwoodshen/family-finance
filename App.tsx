@@ -24,7 +24,7 @@ import { isSupabaseConfigured } from './services/supabaseClient';
 
 import { TransactionForm } from './components/TransactionForm';
 import { TransactionList } from './components/TransactionList';
-import { Dashboard } from './components/Dashboard';
+import { Dashboard, matchesAnalysisFilters } from './components/Dashboard';
 import { SettingsPanel } from './components/SettingsPanel';
 import { GlassCard } from './components/GlassCard';
 import { LogOut, Plus, Settings, ChevronDown, Database, AlertCircle, UploadCloud, BookOpen, BarChart3, CalendarDays, Pencil, ScanLine, FileUp } from 'lucide-react';
@@ -66,7 +66,9 @@ const App: React.FC = () => {
   const [showSettings, setShowSettings] = useState(false);
   const [currentDateStr, setCurrentDateStr] = useState(new Date().toISOString().slice(0, 7)); // YYYY-MM
   const [viewMode, setViewMode] = useState<'month' | 'year'>('month');
-  const [filterMemberId, setFilterMemberId] = useState<string>('all');
+  const [filterMemberId, setFilterMemberId] = useState('all');
+  const [analysisCategory, setAnalysisCategory] = useState('');
+  const [analysisTag, setAnalysisTag] = useState('');
 
 
   const loadData = useCallback(async (isSilent = false) => {
@@ -313,21 +315,14 @@ const App: React.FC = () => {
     setCategories(addTag);
   };
 
-  const handleSaveBudgets = (newBudgets: Budget[]) => {
+  const handleSaveBudgets = async (newBudgets: Budget[], removed: string[]) => {
+    await safeAction(() => saveBudgetsToCloud(newBudgets, removed));
     setBudgets(newBudgets);
-    return safeAction(async () => saveBudgetsToCloud(newBudgets));
   };
 
-  const handleSaveCategories = (newCats: CategoryItem[]) => {
+  const handleSaveCategories = async (newCats: CategoryItem[], removed: string[]) => {
+    await safeAction(() => saveCategoriesToCloud(newCats, removed));
     setCategories(newCats);
-    return safeAction(async () => saveCategoriesToCloud(newCats));
-  };
-
-  const handleSaveMembers = (newMembers: Member[]) => {
-    setMembers(newMembers);
-    const me = newMembers.find(m => m.id === currentUser?.id);
-    if (me) setCurrentUser(me);
-    return safeAction(async () => saveMembersToCloud(newMembers));
   };
 
   const handleMigrate = async () => {
@@ -444,8 +439,14 @@ alter table categories add column if not exists "subTags" text[];`}
     );
   }
 
-  const visible = transactions.filter(t => t.date.startsWith(currentDateStr)
-    && (filterMemberId === 'all' || t.userId === filterMemberId));
+  const visible = transactions.filter(t => t.date.startsWith(currentDateStr));
+  const analysisRows = visible.filter(t => matchesAnalysisFilters(t, filterMemberId, analysisCategory, analysisTag));
+  const categoryOptions = [...new Set([...categories.map(c => c.name), ...transactions.map(t => t.category)])]
+    .filter(Boolean).sort((a, b) => a.localeCompare(b, 'zh-CN'));
+  const tagOptions = [...new Set([
+    ...categories.filter(c => !analysisCategory || c.name === analysisCategory).flatMap(c => c.subTags ?? []),
+    ...transactions.filter(t => !analysisCategory || t.category === analysisCategory).flatMap(t => t.tags ?? []),
+  ])].filter(Boolean).sort((a, b) => a.localeCompare(b, 'zh-CN'));
   const total = (type: TransactionType) => visible.filter(t => t.type === type).reduce((sum, t) => sum + t.amount, 0);
   const income = total('income');
   const expense = total('expense');
@@ -522,8 +523,36 @@ alter table categories add column if not exists "subTags" text[];`}
         </> : (
           <section className="ledger-analysis" aria-label="收支分析">
             <h2>收支分析</h2>
+            <details className="ledger-analysis-disclosure">
+              <summary>筛选 <span>{[analysisCategory, analysisTag, filterMemberId === 'all' ? '' : members.find(member => member.id === filterMemberId)?.name].filter(Boolean).join(' · ') || '全部账目'}</span></summary>
+              <div className="ledger-analysis-filters" aria-label="分析筛选">
+              <label>分类<select value={analysisCategory} onChange={e => {
+                setAnalysisCategory(e.target.value);
+                setAnalysisTag('');
+              }}>
+                <option value="">全部分类</option>
+                {categoryOptions.map(name => <option key={name} value={name}>{name}</option>)}
+              </select></label>
+              <label>标签<select value={analysisTag} onChange={e => setAnalysisTag(e.target.value)}>
+                <option value="">全部标签</option>
+                {tagOptions.map(tag => <option key={tag} value={tag}>{tag}</option>)}
+              </select></label>
+              <label>记录人<select value={filterMemberId} onChange={e => setFilterMemberId(e.target.value)}>
+                <option value="all">全家</option>
+                {members.map(member => <option key={member.id} value={member.id}>{member.name}</option>)}
+              </select></label>
+              <button type="button" onClick={() => {
+                setAnalysisCategory(''); setAnalysisTag(''); setFilterMemberId('all');
+              }}>清除筛选</button>
+              </div>
+            </details>
             <Dashboard transactions={transactions} budgets={budgets} currentDateStr={currentDateStr}
-              viewMode={viewMode} members={members} selectedMemberId={filterMemberId} />
+              viewMode={viewMode} members={members} selectedMemberId={filterMemberId}
+              selectedCategory={analysisCategory} selectedTag={analysisTag} />
+            <details className="ledger-analysis-disclosure">
+              <summary>查看流水 <span>{analysisRows.length} 笔</span></summary>
+              <TransactionList transactions={analysisRows} onDelete={handleDeleteTransaction} onEdit={handleEditTransaction} canEdit />
+            </details>
           </section>
         )}
 
@@ -569,10 +598,8 @@ alter table categories add column if not exists "subTags" text[];`}
             transactions={transactions}
             budgets={budgets}
             categories={categories}
-            members={members}
             onSaveBudgets={handleSaveBudgets}
             onSaveCategories={handleSaveCategories}
-            onSaveMembers={handleSaveMembers}
             onImportTransactions={handleImportTransactions}
             onClose={() => setShowSettings(false)}
           />

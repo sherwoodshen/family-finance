@@ -20,6 +20,8 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({ entryMode = 'm
   
   // Filter categories based on type
   const availableCategories = categories.filter(c => c.type === type);
+  const retiredCategory = initialData?.type === type && !availableCategories.some(c => c.name === initialData.category)
+    ? initialData.category : '';
   
   const [category, setCategory] = useState(() => {
     if (initialData && initialData.type === type) return initialData.category;
@@ -39,6 +41,7 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({ entryMode = 'm
 
   // Update category when type changes
   React.useEffect(() => {
+    if (retiredCategory && category === retiredCategory) return;
     const cats = categories.filter(c => c.type === type);
     if (cats.length > 0) {
         // If current category is not valid for this type, default to first available
@@ -48,7 +51,7 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({ entryMode = 'm
     } else {
         setCategory('');
     }
-  }, [type, categories]);
+  }, [type, categories, retiredCategory]);
 
   // Find current category object to access its subTags
   const currentCategoryObj = categories.find(c => c.name === category && c.type === type);
@@ -180,6 +183,7 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({ entryMode = 'm
                className="w-full pl-10 pr-4 py-3 bg-white/50 border border-gray-200 rounded-xl focus:ring-2 focus:ring-indigo-300 outline-none appearance-none"
              >
                <option value="">选择分类</option>
+               {retiredCategory && <option value={retiredCategory}>{retiredCategory}（已移除）</option>}
                {availableCategories.map(c => <option key={c.id} value={c.name}>{c.name}</option>)}
              </select>
           </div>

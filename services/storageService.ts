@@ -46,7 +46,7 @@ export const fetchAllData = async () => {
             ? catRes.data.map((c: any) => ({ ...c, subTags: Array.isArray(c.subTags) ? c.subTags : [] }))
             : INITIAL_CATEGORIES;
             
-        const budgets = (bgRes.data && bgRes.data.length > 0) ? bgRes.data : DEFAULT_BUDGETS;
+        const budgets = bgRes.data ?? [];
         
         return {
             transactions,
@@ -76,16 +76,24 @@ async function writeLocalTransactions<T>(write: () => T): Promise<T> {
     return write();
 }
 
-export const saveBudgetsToCloud = async (budgets: Budget[]) => {
-    if (!isSupabaseConfigured()) return;
-    const { error } = await supabase.from('budgets').upsert(budgets, { onConflict: 'category' });
-    if (error) {
-        console.error("Supabase Budget Save Error:", error);
-        throw error;
+export const saveBudgetsToCloud = async (budgets: Budget[], removed: string[] = []) => {
+    if (!isSupabaseConfigured()) {
+        localStorage.setItem(LOCAL_KEYS.BUDGETS, JSON.stringify(budgets));
+        return;
+    }
+    if (budgets.length) {
+        const { error } = await supabase.from('budgets').upsert(budgets, { onConflict: 'category' });
+        if (error) throw error;
+    }
+    if (removed.length) {
+        const { error } = await supabase.from('budgets').delete().in('category', removed);
+        if (error) throw error;
+        const { data, error: readError } = await supabase.from('budgets').select('category').in('category', removed);
+        if (readError || data?.length) throw readError ?? new Error('还有预算未删除，请检查云端权限。');
     }
 };
 
-export const saveCategoriesToCloud = async (categories: CategoryItem[]) => {
+export const saveCategoriesToCloud = async (categories: CategoryItem[], removed: string[] = []) => {
     if (!isSupabaseConfigured()) {
         localStorage.setItem(LOCAL_KEYS.CATEGORIES, JSON.stringify(categories));
         return;
@@ -101,6 +109,12 @@ export const saveCategoriesToCloud = async (categories: CategoryItem[]) => {
     if (error) {
         console.error("Supabase Category Save Error Details:", error.message, error.details);
         throw error;
+    }
+    if (removed.length) {
+        const { error: deleteError } = await supabase.from('categories').delete().in('id', removed);
+        if (deleteError) throw deleteError;
+        const { data, error: readError } = await supabase.from('categories').select('id').in('id', removed);
+        if (readError || data?.length) throw readError ?? new Error('还有分类未删除，请检查云端权限。');
     }
 };
 

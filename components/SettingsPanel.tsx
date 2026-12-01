@@ -1,7 +1,7 @@
 import React, { useState, useRef } from 'react';
-import { Budget, CategoryItem, Member, Role, Transaction, TransactionType } from '../types';
+import { Budget, CategoryItem, Transaction, TransactionType } from '../types';
 import { GlassCard } from './GlassCard';
-import { Save, Plus, Trash2, Search, X, FileText, CheckCircle, AlertTriangle, Download, Database, Copy, AlertCircle, Loader2, Upload, FileSpreadsheet, ListPlus } from 'lucide-react';
+import { Save, Plus, Trash2, Pencil, X, Download, Loader2, Upload, ListPlus } from 'lucide-react';
 import { v4 as uuidv4 } from 'uuid';
 import * as XLSX from 'xlsx';
 
@@ -9,19 +9,17 @@ interface SettingsPanelProps {
   transactions: Transaction[];
   budgets: Budget[];
   categories: CategoryItem[];
-  members: Member[];
-  onSaveBudgets: (budgets: Budget[]) => Promise<void>;
-  onSaveCategories: (categories: CategoryItem[]) => Promise<void>;
-  onSaveMembers: (members: Member[]) => Promise<void>;
+  onSaveBudgets: (budgets: Budget[], removed: string[]) => Promise<void>;
+  onSaveCategories: (categories: CategoryItem[], removed: string[]) => Promise<void>;
   onImportTransactions: (transactions: Omit<Transaction, 'id' | 'userId' | 'userName'>[]) => void;
   onClose: () => void;
 }
 
-type Tab = 'budgets' | 'categories' | 'members' | 'data';
+type Tab = 'budgets' | 'categories' | 'data';
 
 export const SettingsPanel: React.FC<SettingsPanelProps> = ({ 
-  transactions, budgets, categories, members, 
-  onSaveBudgets, onSaveCategories, onSaveMembers, onImportTransactions,
+  transactions, budgets, categories,
+  onSaveBudgets, onSaveCategories, onImportTransactions,
   onClose 
 }) => {
   const [activeTab, setActiveTab] = useState<Tab>('budgets');
@@ -35,20 +33,23 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
       subTags: Array.isArray(c.subTags) ? c.subTags : []
     }))
   );
-  const [localMembers, setLocalMembers] = useState<Member[]>(JSON.parse(JSON.stringify(members)));
+  const initialBudgets = useRef(budgets);
+  const initialCategories = useRef(categories);
+  const [budgetCategoryFlow, setBudgetCategoryFlow] = useState(false);
+  const [tagEdit, setTagEdit] = useState<{ categoryId: string; original: string; value: string } | null>(null);
+  const [settingsError, setSettingsError] = useState('');
 
   const [importData, setImportData] = useState<any[]>([]);
   const [selectedCategoryToAdd, setSelectedCategoryToAdd] = useState('');
   const [newCatName, setNewCatName] = useState('');
   const [activeCategoryType, setActiveCategoryType] = useState<'expense' | 'income'>('expense');
 
-  const handleBudgetChange = (index: number, field: 'category' | 'limit' | 'description', val: string) => {
+  const handleBudgetChange = (index: number, field: 'limit' | 'description', val: string) => {
     setLocalBudgets(prev => {
         const newArr = [...prev];
         const updated = { ...newArr[index] };
-        if (field === 'limit') updated.limit = parseInt(val) || 0;
+        if (field === 'limit') updated.limit = Number(val);
         if (field === 'description') updated.description = val;
-        if (field === 'category') updated.category = val;
         newArr[index] = updated;
         return newArr;
     });
@@ -58,7 +59,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
     if (!selectedCategoryToAdd) return;
     if (localBudgets.some(b => b.category === selectedCategoryToAdd)) return;
     const newBudget: Budget = { category: selectedCategoryToAdd, limit: 0, description: '' };
-    setLocalBudgets([...localBudgets, newBudget]);
+    setLocalBudgets([newBudget, ...localBudgets]);
     setSelectedCategoryToAdd('');
   };
 
@@ -70,19 +71,52 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   };
 
   const addCategory = () => {
-    if (!newCatName.trim()) return;
-    if (localCategories.some(c => c.name === newCatName && c.type === activeCategoryType)) {
-      alert('该分类已存在');
+    const name = newCatName.trim();
+    if (!name) return;
+    const type = budgetCategoryFlow ? 'expense' : activeCategoryType;
+    if (localCategories.some(c => c.name === name && c.type === type)) {
+      setSettingsError('该分类已存在。');
       return;
     }
-    setLocalCategories([...localCategories, { id: uuidv4(), name: newCatName.trim(), type: activeCategoryType, isDefault: false, subTags: [] }]);
+    setSettingsError('');
+    setLocalCategories([{ id: uuidv4(), name, type, isDefault: false, subTags: [] }, ...localCategories]);
+    if (budgetCategoryFlow) {
+      if (!localBudgets.some(b => b.category === name)) setLocalBudgets([{ category: name, limit: 0, description: '' }, ...localBudgets]);
+      setBudgetCategoryFlow(false);
+      setActiveTab('budgets');
+    }
     setNewCatName('');
   };
 
   const deleteCategory = (id: string) => {
-    if (confirm('确定删除此分类吗？')) {
-      setLocalCategories(localCategories.filter(c => c.id !== id));
+    if (localCategories.length <= 1) {
+      setSettingsError('账本至少需要保留一个分类。');
+      return;
     }
+    const category = localCategories.find(c => c.id === id);
+    if (!category) return;
+    const hasBudget = category.type === 'expense' && localBudgets.some(b => b.category === category.name);
+    if (confirm(`移除「${category.name}」分类${hasBudget ? '及其年度预算' : ''}？已入账流水会保留原分类。`)) {
+      setLocalCategories(localCategories.filter(c => c.id !== id));
+      if (hasBudget) setLocalBudgets(localBudgets.filter(b => b.category !== category.name));
+      if (tagEdit?.categoryId === id) setTagEdit(null);
+    }
+  };
+
+  const renameSubTag = () => {
+    if (!tagEdit) return;
+    const { categoryId, original, value } = tagEdit;
+    const name = value.trim();
+    if (!name) return;
+    const category = localCategories.find(item => item.id === categoryId);
+    if (name !== original && category?.subTags?.includes(name)) {
+      setSettingsError('这个分类已经有同名标签。');
+      return;
+    }
+    setLocalCategories(prev => prev.map(item => item.id === categoryId
+      ? { ...item, subTags: (item.subTags ?? []).map(tag => tag === original ? name : tag) } : item));
+    setTagEdit(null);
+    setSettingsError('');
   };
 
   const addSubTag = (categoryId: string, tag: string) => {
@@ -151,63 +185,80 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   };
 
   const handleSaveAll = async () => {
+    if (tagEdit) { setSettingsError('请先保存或取消正在编辑的标签。'); return; }
+    if (localBudgets.some(b => !Number.isFinite(b.limit) || b.limit < 0)) {
+      setActiveTab('budgets');
+      setSettingsError('预算金额必须是大于或等于零的数字。');
+      return;
+    }
+    setSettingsError('');
     setIsSaving(true);
     try {
       // 串行保存以定位具体哪个表报错，或者用 Promise.allSettled
-      await onSaveBudgets(localBudgets);
-      await onSaveCategories(localCategories);
-      await onSaveMembers(localMembers);
+      if (JSON.stringify(localBudgets) !== JSON.stringify(initialBudgets.current)) {
+        await onSaveBudgets(localBudgets, initialBudgets.current.filter(old => !localBudgets.some(b => b.category === old.category)).map(b => b.category));
+        initialBudgets.current = localBudgets;
+      }
+      if (JSON.stringify(localCategories) !== JSON.stringify(initialCategories.current)) {
+        await onSaveCategories(localCategories, initialCategories.current.filter(old => !localCategories.some(c => c.id === old.id)).map(c => c.id));
+        initialCategories.current = localCategories;
+      }
       onClose();
     } catch (error: any) {
       console.error('Save Settings Error Object:', error);
       const msg = error.message || '未知数据库错误';
-      alert(`保存失败: ${msg}\n\n建议: 请确保已在 Supabase 运行最新的 SQL 修复脚本，并检查网络。`);
+      setSettingsError(`保存未完成：${msg}。请重试。`);
     } finally {
       setIsSaving(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 backdrop-blur-sm p-4">
-      <GlassCard className="w-full max-w-3xl max-h-[90vh] flex flex-col bg-white/95 shadow-2xl" title="账本设置">
+    <div className="ledger-settings fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-3" role="dialog" aria-modal="true" aria-label="账本设置">
+      <GlassCard className="w-full max-w-3xl bg-white/95" title="账本设置">
         <div className="flex gap-2 mb-4 border-b border-gray-200 pb-1 overflow-x-auto">
-          {(['budgets', 'categories', 'members', 'data'] as Tab[]).map((tab) => (
+          {(['budgets', 'categories', 'data'] as Tab[]).map((tab) => (
             <button 
               key={tab}
-              onClick={() => setActiveTab(tab)} 
+              disabled={isSaving}
+              onClick={() => { setActiveTab(tab); setBudgetCategoryFlow(false); setSettingsError(''); }}
               className={`px-4 py-2 rounded-t-lg font-medium transition-colors whitespace-nowrap ${
                 activeTab === tab ? 'bg-indigo-100 text-indigo-700 border-b-2 border-indigo-600' : 'text-gray-500 hover:bg-gray-100'
               }`}
             >
-              {tab === 'budgets' ? '年度预算' : tab === 'categories' ? '分类管理' : tab === 'members' ? '成员协作' : '数据管理'}
+              {tab === 'budgets' ? '年度预算' : tab === 'categories' ? '分类管理' : '数据管理'}
             </button>
           ))}
         </div>
 
-        <div className="flex-1 overflow-y-auto pr-2 min-h-[300px] max-h-[60vh] custom-scrollbar">
+        {settingsError && <p className="mb-3 text-sm text-red-700" role="alert">{settingsError}</p>}
+        <fieldset disabled={isSaving} className="ledger-settings-body overflow-y-auto pr-1 custom-scrollbar">
           {activeTab === 'budgets' && (
             <div className="space-y-3">
-              <p className="text-sm text-gray-500 mb-2">管理年度预算项目。</p>
-              <div className="flex gap-2 p-3 bg-indigo-50/50 rounded-xl border border-indigo-100 items-center mb-4">
-                 <select value={selectedCategoryToAdd} onChange={(e) => setSelectedCategoryToAdd(e.target.value)} className="flex-1 px-3 py-1.5 bg-white border border-gray-200 rounded-lg outline-none text-sm">
+              <div className="flex flex-wrap gap-2 p-3 bg-indigo-50 rounded-lg border border-gray-200 items-center">
+                 <select aria-label="选择要添加预算的分类" value={selectedCategoryToAdd} onChange={(e) => setSelectedCategoryToAdd(e.target.value)} className="min-w-0 flex-1 px-2 bg-white border border-gray-200 rounded-lg">
                     <option value="">选择已有分类添加预算...</option>
                     {localCategories.filter(c => c.type === 'expense' && !localBudgets.some(b => b.category === c.name)).map(c => (
                         <option key={c.id} value={c.name}>{c.name}</option>
                     ))}
                  </select>
-                 <button onClick={addBudgetForCategory} disabled={!selectedCategoryToAdd} className="p-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 shadow-sm transition-all active:scale-95"><Plus size={16}/></button>
+                 <button onClick={addBudgetForCategory} disabled={!selectedCategoryToAdd} className="px-3 bg-indigo-600 text-white rounded-lg disabled:opacity-50">添加预算</button>
+                 <button className="w-full text-left text-sm text-indigo-800" onClick={() => {
+                   setSettingsError(''); setBudgetCategoryFlow(true); setActiveCategoryType('expense'); setActiveTab('categories');
+                 }}>＋ 新建分类并添加预算</button>
               </div>
+              {!localBudgets.length && <p className="text-sm text-gray-600">还没有年度预算，可以从上方添加。</p>}
               {localBudgets.map((budget, index) => (
-                  <div key={index} className="p-3 bg-white border border-gray-100 rounded-xl flex flex-col gap-2 group hover:shadow-sm transition-all">
-                    <div className="flex items-center justify-between gap-3">
-                        <input type="text" value={budget.category} onChange={(e) => handleBudgetChange(index, 'category', e.target.value)} className="flex-1 font-medium text-gray-700 bg-transparent border-b border-transparent focus:border-indigo-300 outline-none"/>
+                  <div key={budget.category} className="p-3 bg-white border border-gray-200 rounded-lg flex flex-col gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-medium text-gray-700">{budget.category}</span>
                         <div className="flex items-center gap-2">
                             <span className="text-gray-400 text-sm">¥</span>
-                            <input type="number" value={budget.limit} onChange={(e) => handleBudgetChange(index, 'limit', e.target.value)} className="w-24 px-2 py-1 bg-gray-50 border border-gray-200 rounded-lg text-right font-mono text-sm"/>
-                            <button onClick={() => deleteBudget(index)} className="p-1.5 text-gray-400 hover:text-red-500 rounded-lg"><Trash2 size={16} /></button>
+                            <input aria-label={`${budget.category}预算金额`} type="number" min="0" step="0.01" inputMode="decimal" value={budget.limit} onChange={(e) => handleBudgetChange(index, 'limit', e.target.value)} className="w-24 px-2 bg-gray-50 border border-gray-200 rounded-lg text-right font-mono"/>
+                            <button aria-label={`删除${budget.category}预算`} onClick={() => deleteBudget(index)} className="px-3 text-gray-600 hover:text-red-700 rounded-lg"><Trash2 size={16} /></button>
                         </div>
                     </div>
-                    <input type="text" placeholder="描述..." value={budget.description || ''} onChange={(e) => handleBudgetChange(index, 'description', e.target.value)} className="w-full px-2 py-1 text-xs text-gray-500 bg-gray-50/50 rounded outline-none"/>
+                    <input aria-label={`${budget.category}预算说明`} type="text" placeholder="预算说明（选填）" value={budget.description || ''} onChange={(e) => handleBudgetChange(index, 'description', e.target.value)} className="w-full px-2 text-gray-700 bg-gray-50 rounded"/>
                   </div>
               ))}
             </div>
@@ -216,45 +267,52 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
           {activeTab === 'categories' && (
             <div className="space-y-4">
               <div className="flex flex-col sm:flex-row gap-3 p-1">
-                <div className="flex bg-gray-100 p-1 rounded-lg">
+                {!budgetCategoryFlow && <div className="flex bg-gray-100 p-1 rounded-lg">
                    <button onClick={() => setActiveCategoryType('expense')} className={`px-4 py-1.5 rounded-md text-sm font-medium transition-all ${activeCategoryType === 'expense' ? 'bg-white text-red-500 shadow-sm' : 'text-gray-500'}`}>支出</button>
                    <button onClick={() => setActiveCategoryType('income')} className={`px-4 py-1.5 rounded-md text-sm font-medium transition-all ${activeCategoryType === 'income' ? 'bg-white text-green-500 shadow-sm' : 'text-gray-500'}`}>收入</button>
-                </div>
-                <div className="relative flex-1">
-                   <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" size={16} />
-                   <input type="text" placeholder="新分类" value={newCatName} onChange={(e) => setNewCatName(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && addCategory()} className="w-full pl-9 pr-12 py-2 bg-white border border-gray-200 rounded-lg text-sm"/>
-                   <button onClick={addCategory} className="absolute right-1 top-1 bottom-1 px-3 bg-indigo-600 text-white rounded-md hover:bg-indigo-700 transition-all active:scale-95"><Plus size={16} /></button>
-                </div>
+                </div>}
+                <form className="flex flex-1 gap-2" onSubmit={e => { e.preventDefault(); addCategory(); }}>
+                   <input type="text" aria-label="新分类名称" placeholder={budgetCategoryFlow ? '新支出分类名称' : '新分类名称'} maxLength={40} value={newCatName} onChange={(e) => setNewCatName(e.target.value)} className="w-full min-w-0 px-2 bg-white border border-gray-200 rounded-lg"/>
+                   <button type="submit" disabled={!newCatName.trim()} className="shrink-0 px-3 bg-indigo-600 text-white rounded-md disabled:opacity-50">{budgetCategoryFlow ? '创建并添加预算' : '添加分类'}</button>
+                </form>
               </div>
               <div className="space-y-2">
                 {localCategories.filter(c => c.type === activeCategoryType).map(cat => (
                   <div key={cat.id} className="p-3 hover:bg-gray-50 rounded-lg group border border-transparent hover:border-gray-100 transition-all">
                      <div className="flex justify-between items-center">
                         <span className="text-gray-700 font-medium">{cat.name}</span>
-                        {!cat.isDefault && <button onClick={() => deleteCategory(cat.id)} className="text-gray-400 hover:text-red-500 opacity-0 group-hover:opacity-100"><Trash2 size={16} /></button>}
+                        <button aria-label={`删除分类${cat.name}`} onClick={() => deleteCategory(cat.id)} className="px-3 text-gray-600 hover:text-red-700"><Trash2 size={16} /></button>
                      </div>
                      <div className="flex flex-wrap items-center gap-2 mt-2">
                         {(Array.isArray(cat.subTags) ? cat.subTags : []).map(tag => (
-                            <span key={tag} className="text-[10px] bg-white border border-gray-200 text-gray-500 px-2 py-0.5 rounded-full flex items-center gap-1 hover:text-red-500 transition-all">
-                                #{tag} <X size={10} className="cursor-pointer" onClick={() => removeSubTag(cat.id, tag)}/>
+                            <span key={tag} className="text-sm bg-white border border-gray-200 rounded-md flex items-center">
+                              <button className="px-2 flex items-center gap-1" aria-label={`编辑${cat.name}标签${tag}`} onClick={() => { setSettingsError(''); setTagEdit({ categoryId: cat.id, original: tag, value: tag }); }}>
+                                #{tag} <Pencil size={13} />
+                              </button>
+                              <button className="px-2" aria-label={`删除${cat.name}标签${tag}`} onClick={() => {
+                                if (tagEdit?.categoryId === cat.id && tagEdit.original === tag) setTagEdit(null);
+                                removeSubTag(cat.id, tag);
+                              }}><X size={15} /></button>
                             </span>
                         ))}
-                        <input type="text" placeholder="+输入标签并回车" className="px-2 py-0.5 text-[10px] bg-gray-100 rounded-full w-32 outline-none focus:w-40 transition-all" onKeyDown={(e) => { if (e.key === 'Enter') { addSubTag(cat.id, e.currentTarget.value); e.currentTarget.value = ''; } }}/>
+                        <form className="flex gap-2" onSubmit={e => {
+                          e.preventDefault();
+                          const input = e.currentTarget.elements.namedItem('newTag') as HTMLInputElement;
+                          addSubTag(cat.id, input.value); input.value = '';
+                        }}>
+                          <input name="newTag" aria-label={`${cat.name}新标签`} maxLength={30} placeholder="新标签" className="w-28 px-2 bg-gray-100 rounded-md"/>
+                          <button type="submit" aria-label={`添加${cat.name}标签`} className="px-3"><Plus size={16} /></button>
+                        </form>
                      </div>
+                     {tagEdit?.categoryId === cat.id && <form className="mt-2 flex gap-2" onSubmit={e => { e.preventDefault(); renameSubTag(); }}>
+                       <input aria-label="标签名称" maxLength={30} value={tagEdit.value} onChange={e => setTagEdit({ ...tagEdit, value: e.target.value })} className="min-w-0 flex-1 border border-gray-200 px-2 rounded-md"/>
+                       <button type="submit" disabled={!tagEdit.value.trim()} className="px-2 text-indigo-800">确认改名</button>
+                       <button type="button" className="px-2" onClick={() => setTagEdit(null)}>取消</button>
+                     </form>}
                   </div>
                 ))}
               </div>
             </div>
-          )}
-
-          {activeTab === 'members' && (
-             <div className="p-12 text-center text-gray-400 flex flex-col items-center gap-4">
-                <div className="p-4 bg-gray-50 rounded-full text-gray-300"><Database size={48} /></div>
-                <div className="max-w-xs">
-                    <p className="text-gray-600 font-medium mb-1">成员协作管理</p>
-                    <p className="text-sm">成员协作已在首页身份切换中实现。如需管理云端同步权限，请在 Supabase 后台进行成员邀请。</p>
-                </div>
-             </div>
           )}
 
           {activeTab === 'data' && (
@@ -283,7 +341,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                )}
             </div>
           )}
-        </div>
+        </fieldset>
 
         <div className="pt-4 mt-2 border-t border-gray-200 flex justify-end gap-3 shrink-0">
            <button onClick={onClose} disabled={isSaving} className="px-5 py-2.5 text-gray-600 font-medium hover:bg-gray-100 rounded-xl disabled:opacity-50 transition-all">取消</button>

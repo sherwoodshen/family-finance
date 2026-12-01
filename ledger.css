@@ -71,6 +71,31 @@
 .ledger-row-actions { display: flex; color: var(--muted); }
 .ledger-empty { border-block: 1px dashed var(--rule); color: var(--muted); padding: 24px 0; font-size: 14px; }
 .ledger-analysis h2 { margin-bottom: 16px; }
+.ledger-analysis-hero { padding: 18px 0; border-block: 1px solid var(--rule); }
+.ledger-analysis-hero p { color: var(--muted); font-size: 14px; }
+.ledger-analysis-hero strong {
+  display: block; margin-top: 4px; overflow-wrap: anywhere;
+  font: 700 clamp(36px, 10vw, 58px)/1.1 Georgia, serif;
+}
+.ledger-analysis-tabs { display: flex; width: fit-content; }
+.ledger-analysis-chart .backdrop-blur-xl { box-shadow: none; }
+.ledger-analysis-disclosure { margin-bottom: 12px; border-top: 1px solid var(--rule); }
+.ledger-analysis-disclosure summary {
+  min-height: 48px; padding: 12px 0; cursor: pointer; color: var(--green); font-weight: 700;
+}
+.ledger-analysis-disclosure summary span { float: right; max-width: 65%; color: var(--muted); font-size: 13px; font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ledger-analysis-filters {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px;
+  margin-bottom: 18px; padding: 12px; background: var(--sheet);
+  border: 1px solid var(--rule); border-radius: 5px;
+}
+.ledger-analysis-filters label { min-width: 0; display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
+.ledger-analysis-filters select, .ledger-analysis-filters button {
+  min-height: 44px; min-width: 0; width: 100%; padding: 5px 8px;
+  background: var(--paper); border: 1px solid var(--rule); border-radius: 5px; color: var(--ink);
+}
+.ledger-analysis-filters select { font-size: 16px; }
+.ledger-analysis-filters button { align-self: end; color: var(--green); font-size: 14px; }
 .ledger-nav { position: fixed; z-index: 30; inset: auto 0 0; display: grid; grid-template-columns: repeat(3, 1fr); align-items: center; background: var(--sheet); border-top: 1px solid var(--rule); padding: 7px max(15px, calc((100vw - 660px) / 2)) calc(7px + env(safe-area-inset-bottom)); }
 .ledger-nav button { display: grid; justify-items: center; align-content: center; gap: 3px; min-height: 52px; font-size: 12px; color: var(--muted); border-radius: 5px; }
 .ledger-nav button[aria-current] { color: var(--green); font-weight: 700; }
@@ -86,6 +111,13 @@
 .ledger-entry { padding-top: max(16px, env(safe-area-inset-top)); }
 .ledger-entry input, .ledger-entry select { font-size: 16px; }
 .ledger-entry input[type="number"] { font-size: 24px; }
+.ledger-settings > div {
+  background: var(--sheet); border: 1px solid var(--rule);
+  border-radius: 6px; padding: clamp(12px, 4vw, 24px);
+}
+.ledger-settings-body { min-width: 0; max-height: min(62dvh, 660px); }
+.ledger-settings button, .ledger-settings input, .ledger-settings select { min-height: 44px; }
+.ledger-settings input, .ledger-settings select { font-size: 16px; }
 @media (min-width: 760px) {
   .ledger-entry { padding-top: 5vh; }
   .ledger-summary-content { max-width: 690px; }
