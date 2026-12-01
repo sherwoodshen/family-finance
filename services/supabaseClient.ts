@@ -39,3 +39,10 @@ export const supabase = createClient(
     supabaseUrl || 'https://placeholder.supabase.co', 
     supabaseKey || 'placeholder'
 );
+
+// Keep cloud review authentication separate from the legacy ledger session.
+export function createBillSyncClient() {
+    return createClient(supabaseUrl, supabaseKey, {
+        auth: { storageKey: 'family-finance-bill-sync', detectSessionInUrl: false },
+    });
+}

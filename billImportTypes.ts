@@ -61,6 +61,7 @@ export interface BillReviewItem extends BillDraft {
 
 export interface BillSession {
   id: string;
+  revision?: number;
   fileName: string;
   source: BillSource;
   total: number;

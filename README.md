@@ -18,3 +18,12 @@ View your app in AI Studio: https://ai.studio/apps/drive/1QUuIqf_pSAfzav6JD96nY6
 2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
 3. Run the app:
    `npm run dev`
+
+## Cross-device bill review
+
+1. Run [the bill review setup SQL](supabase/bill-review-setup.sql) in the project's Supabase SQL Editor. Keep row-level security enabled.
+2. Create or invite the reviewers in Supabase Auth. For each account, set the administrator-managed `auth.users.raw_app_meta_data.bill_member_id` to the existing `public.members.id` as a string. Do this in the SQL Editor as an administrator, never through client-editable user metadata. Sign in again after changing the binding.
+3. Deploy the app with the existing Supabase URL and browser key. In Import Bills, select the existing ledger member and sign into Cloud Sync with that member's email and password on both devices.
+4. On the browser that holds older pending batches, use Sync Local Pending Bills. The other device can open Import Bills and refresh to see their filenames and resume.
+
+Original files and ZIP passwords stay on the device. The database stores parsed review progress and restricts it to its authenticated owner.

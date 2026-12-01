@@ -5,6 +5,7 @@ import type { Budget, CategoryItem, Transaction, TransactionType } from '../type
 import { readBillFile, parseBankBill } from '../services/billParsing';
 import { createBillSession, findPossibleBillDuplicate, suggestBillClassification } from '../services/billImportReview';
 import { readBillSessions, writeBillSession } from '../services/billImportSession';
+import { billCloud, BillSyncConflict, checkCloudBill, readCloudBills, saveCloudBill } from '../services/billCloudSession';
 import '../bill-import.css';
 
 const SOURCE_LABELS: Record<BillSource, string> = { wechat: '微信支付', alipay: '支付宝', bank: '银行卡' };
@@ -68,6 +69,9 @@ export function BillImport({ memberId, categories, budgets, transactions, onSave
   const [screen, setScreen] = useState<Screen>('picker');
   const [session, setSession] = useState<BillSession | null>(null);
   const [pendingBatches, setPendingBatches] = useState<BillSession[]>([]);
+  const [cloudBatches, setCloudBatches] = useState<BillSession[]>([]);
+  const [cloudMember, setCloudMember] = useState<string | null>(null);
+  const [cloudLogin, setCloudLogin] = useState(false);
   const [loading, setLoading] = useState(true);
   const [operation, setOperation] = useState<Operation | null>(null);
   const [error, setError] = useState('');
@@ -77,12 +81,38 @@ export function BillImport({ memberId, categories, budgets, transactions, onSave
   const [bankTable, setBankTable] = useState<BankBillTable | null>(null);
   const [editing, setEditing] = useState<BillReviewItem | null>(null);
   const [recovery, setRecovery] = useState<{ session: BillSession; screen?: Screen } | null>(null);
+  const cloudReady = cloudMember === memberId;
+  const visibleBatches = [
+    ...(cloudReady ? cloudBatches : []),
+    ...pendingBatches.filter(local => !cloudReady || !cloudBatches.some(remote => remote.id === local.id)),
+  ];
 
   useEffect(() => {
     const dialog = dialogRef.current;
     if (dialog && !dialog.open) dialog.showModal();
     return () => { if (dialog?.open) dialog.close(); };
   }, []);
+
+  useEffect(() => {
+    if (!billCloud) return;
+    let active = true;
+    const update = (member: unknown) => { if (active) setCloudMember(typeof member === 'string' ? member : null); };
+    void billCloud.auth.getSession().then(({ data }) => update(data.session?.user.app_metadata.bill_member_id));
+    const { data: { subscription } } = billCloud.auth.onAuthStateChange((_event, next) => {
+      update(next?.user.app_metadata.bill_member_id);
+    });
+    return () => { active = false; subscription.unsubscribe(); };
+  }, []);
+
+  async function refreshCloud() {
+    const batches = await readCloudBills(memberId);
+    setCloudBatches(getPendingBatches(batches, categoriesRef.current, transactionsRef.current));
+  }
+
+  useEffect(() => {
+    if (screen !== 'picker' || !cloudReady) return;
+    void run('read', refreshCloud, '无法读取云端待审核账单，请重试。');
+  }, [screen, cloudReady, memberId]);
 
   useEffect(() => {
     let active = true;
@@ -107,16 +137,34 @@ export function BillImport({ memberId, categories, budgets, transactions, onSave
     setOperation(kind);
     setError('');
     try { await action(); }
-    catch (err) { setError(kind === 'read' && err instanceof Error ? err.message : fallback); }
+    catch (err) {
+      if (err instanceof BillSyncConflict) {
+        setRecovery(null);
+        resetPicker();
+        try { await refreshCloud(); } catch { setCloudBatches([]); }
+      }
+      setError((kind === 'read' || err instanceof BillSyncConflict) && err instanceof Error ? err.message : fallback);
+    }
     finally { working.current = false; setOperation(null); }
   }
 
   async function persist(next: BillSession, target?: Screen): Promise<boolean> {
     try {
-      const batches = await writeBillSession(memberId, next);
-      setPendingBatches(getPendingBatches(batches, categoriesRef.current, transactionsRef.current));
+      if (next.revision !== undefined || (cloudReady && target === 'summary')) {
+        if (!cloudReady) throw new Error('请重新登录云同步账号。');
+        next = await saveCloudBill(memberId, next);
+        setCloudBatches(previous => getPendingBatches([next, ...previous.filter(batch => batch.id !== next.id)],
+          categoriesRef.current, transactionsRef.current));
+      } else {
+        const batches = await writeBillSession(memberId, next);
+        setPendingBatches(getPendingBatches(batches, categoriesRef.current, transactionsRef.current));
+      }
     }
-    catch { setError(progressError); return false; }
+    catch (err) {
+      if (err instanceof BillSyncConflict) throw err;
+      setError(next.revision !== undefined || cloudReady ? '云端进度保存失败，请检查连接后重试。' : progressError);
+      return false;
+    }
     setSession(next);
     setRecovery(null);
     if (target) setScreen(target);
@@ -173,6 +221,7 @@ export function BillImport({ memberId, categories, budgets, transactions, onSave
 
   function pauseReview() {
     if (!session || recovery) return;
+    if (session.revision !== undefined) { resetPicker(); return; }
     void run('progress', async () => {
       if (await persist(session)) resetPicker();
     }, progressError);
@@ -208,6 +257,7 @@ export function BillImport({ memberId, categories, budgets, transactions, onSave
       }
     }
     void run(decision === 'saved' ? 'save' : 'progress', async () => {
+      await checkCloudBill(memberId, session);
       const result = decision === 'saved' ? await onSave(current) : null;
       const next = updateDecision(session, current, result?.inserted === false ? 'duplicate' : decision);
       if (!await persist(next) && result) setRecovery({ session: next });
@@ -217,6 +267,7 @@ export function BillImport({ memberId, categories, budgets, transactions, onSave
   function changeClassification(changes: Partial<Pick<BillReviewItem, 'type' | 'category' | 'tags'>>) {
     if (!session || !current || current.reviewOnly || recovery) return;
     void run('progress', async () => {
+      await checkCloudBill(memberId, session);
       const updated = { ...current, ...changes };
       updated.possibleDuplicate = findPossibleBillDuplicate(updated, transactionsRef.current);
       await persist({ ...session, items: session.items.map(item => item.id === updated.id ? updated : item) });
@@ -229,6 +280,7 @@ export function BillImport({ memberId, categories, budgets, transactions, onSave
     const row = session.items.find(item => item.id === action.id && item.decision === action.decision);
     if (!row) return;
     void run('progress', async () => {
+      await checkCloudBill(memberId, session);
       if (action.decision === 'saved' && !await onUndoSave(row)) {
         if (await persist({ ...session, lastAction: undefined })) setError('这笔账已在账本中变更，请从账本核对。');
         return;
@@ -260,11 +312,53 @@ export function BillImport({ memberId, categories, budgets, transactions, onSave
           {loading && <p className="bill-width bill-flow" role="status">正在读取导入进度…</p>}
           {!loading && actualScreen === 'picker' && (
             <div className="bill-width bill-flow">
-              {pendingBatches.length > 0 && <section className="bill-batches" aria-label="待审核账单">
+              {billCloud && <section className="bill-batches" aria-label="跨设备续审">
+                <h2>跨设备续审</h2>
+                {cloudReady ? <>
+                  <p className="bill-help">云同步已登录。仅同步审核进度，原文件留在本机。</p>
+                  <button type="button" disabled={busy} onClick={() => void run('read', refreshCloud, '刷新云端账单失败。')}>刷新云端账单</button>
+                  {pendingBatches.length > 0 && <button type="button" disabled={busy} onClick={() => void run('progress', async () => {
+                    for (const batch of pendingBatches) {
+                      await saveCloudBill(memberId, batch);
+                      const remaining = await writeBillSession(memberId, { ...batch, items: [] });
+                      setPendingBatches(remaining);
+                    }
+                    await refreshCloud();
+                  }, '同步未完成。未同步的批次仍保存在本机，请重试。')}>同步本机待审核账单</button>}
+                  <button type="button" disabled={busy} onClick={() => void run('progress', async () => {
+                    const result = await billCloud.auth.signOut({ scope: 'local' });
+                    if (result.error) throw result.error;
+                    setCloudMember(null); setCloudBatches([]);
+                  }, '退出云同步失败。')}>退出云同步</button>
+                </> : <button type="button" disabled={busy} onClick={() => setCloudLogin(!cloudLogin)}>
+                  {cloudLogin ? '取消登录' : '登录云同步'}
+                </button>}
+                {!cloudReady && cloudLogin && <form className="bill-fields" onSubmit={event => {
+                  event.preventDefault();
+                  const values = new FormData(event.currentTarget);
+                  void run('read', async () => {
+                    const result = await billCloud.auth.signInWithPassword({
+                      email: String(values.get('email')), password: String(values.get('password')),
+                    });
+                    if (result.error) throw new Error('登录失败，请检查邮箱和密码。');
+                    if (result.data.user?.app_metadata.bill_member_id !== memberId) {
+                      await billCloud.auth.signOut({ scope: 'local' });
+                      throw new Error('该账号未绑定当前账本成员。');
+                    }
+                    setCloudLogin(false);
+                    await refreshCloud();
+                  }, '无法登录云同步。');
+                }}>
+                  <label className="bill-label">邮箱<input name="email" type="email" autoComplete="username" required disabled={busy} /></label>
+                  <label className="bill-label">密码<input name="password" type="password" autoComplete="current-password" required disabled={busy} /></label>
+                  <button type="submit" className="bill-action bill-primary" disabled={busy}>登录</button>
+                </form>}
+              </section>}
+              {visibleBatches.length > 0 && <section className="bill-batches" aria-label="待审核账单">
                 <h2>待审核账单</h2>
-                {pendingBatches.map(batch => <button key={batch.id} type="button" disabled={busy}
+                {visibleBatches.map(batch => <button key={batch.id} type="button" disabled={busy}
                   onClick={() => { setError(''); setSession(batch); setScreen('review'); }}>
-                  <span><strong>{SOURCE_LABELS[batch.source]}</strong><span>{batch.fileName}</span></span>
+                  <span><strong>{SOURCE_LABELS[batch.source]} · {batch.revision === undefined ? '本机' : '已同步'}</strong><span>{batch.fileName}</span></span>
                   <span>剩 {draftCount(batch).pending} 笔 <ArrowRight size={16} /></span>
                 </button>)}
               </section>}
