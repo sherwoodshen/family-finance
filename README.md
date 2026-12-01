@@ -27,3 +27,5 @@ View your app in AI Studio: https://ai.studio/apps/drive/1QUuIqf_pSAfzav6JD96nY6
 4. On the browser that holds older pending batches, use Sync Local Pending Bills. The other device can open Import Bills and refresh to see their filenames and resume.
 
 Original files and ZIP passwords stay on the device. The database stores parsed review progress and restricts it to its authenticated owner.
+
+Existing deployments must rerun the setup SQL before deploying the atomic review update. The new RPC saves the ledger and review decision together, and rejects actions from a stale batch revision. To verify after deployment, open the same synthetic batch on two devices: save one item on the first device, then try to save that same item from the old view on the second. Check that the ledger contains exactly one entry and that reopening the batch resumes at the next item.

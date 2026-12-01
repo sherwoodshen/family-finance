@@ -1,4 +1,5 @@
 import type { BillSession } from '../billImportTypes';
+import type { Transaction } from '../types';
 import { createBillSyncClient, isSupabaseConfigured } from './supabaseClient';
 
 export const billCloud = isSupabaseConfigured() ? createBillSyncClient() : null;
@@ -23,6 +24,16 @@ export async function checkCloudBill(memberId: string, session: BillSession) {
         .select('revision').eq('member_id', memberId).eq('id', session.id).maybeSingle();
     if (error) throw error;
     if (data?.revision !== session.revision) throw new BillSyncConflict();
+}
+
+export async function applyCloudReview(session: BillSession, itemIds: string[], action: 'save' | 'skip' | 'undo') {
+    if (!billCloud || session.revision === undefined) throw new Error('云端账单尚未同步。');
+    const { data, error } = await billCloud.rpc('apply_bill_review', {
+        batch_id: session.id, expected_revision: session.revision, item_ids: itemIds, action,
+    });
+    if (error?.code === 'PT409') throw new BillSyncConflict();
+    if (error) throw error;
+    return data as { session: BillSession; transactions: Transaction[]; removed: string[] };
 }
 
 export async function saveCloudBill(memberId: string, session: BillSession): Promise<BillSession> {

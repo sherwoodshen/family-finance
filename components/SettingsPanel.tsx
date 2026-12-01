@@ -1,7 +1,7 @@
-import React, { useState, useRef } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
 import { Budget, CategoryItem, Transaction, TransactionType } from '../types';
 import { GlassCard } from './GlassCard';
-import { Save, Plus, Trash2, Pencil, X, Download, Loader2, Upload, ListPlus } from 'lucide-react';
+import { Save, Plus, Trash2, Pencil, X, Download, Loader2, Upload, ListPlus, GripVertical } from 'lucide-react';
 import { v4 as uuidv4 } from 'uuid';
 import * as XLSX from 'xlsx';
 
@@ -16,6 +16,18 @@ interface SettingsPanelProps {
 }
 
 type Tab = 'budgets' | 'categories' | 'data';
+const budgetOrderKey = 'family-finance-budget-order';
+
+function orderedBudgets(budgets: Budget[]) {
+  try {
+    const names: string[] = JSON.parse(localStorage.getItem(budgetOrderKey) ?? '[]');
+    if (!Array.isArray(names)) return budgets;
+    const rank = new Map(names.map((name, index) => [name, index]));
+    return [...budgets].sort((a, b) => (rank.get(a.category) ?? Infinity) - (rank.get(b.category) ?? Infinity));
+  } catch {
+    return budgets;
+  }
+}
 
 export const SettingsPanel: React.FC<SettingsPanelProps> = ({ 
   transactions, budgets, categories,
@@ -26,7 +38,12 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   const [isSaving, setIsSaving] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const [localBudgets, setLocalBudgets] = useState<Budget[]>(JSON.parse(JSON.stringify(budgets)));
+  const [localBudgets, setLocalBudgets] = useState(() => orderedBudgets(budgets));
+  const budgetRows = useRef<HTMLDivElement>(null);
+  const settingsScroll = useRef<HTMLFieldSetElement>(null);
+  const drag = useRef<{ from: number; to: number; pointerId: number; y: number; frame: number } | null>(null);
+  const [dropTarget, setDropTarget] = useState<{ from: number; to: number } | null>(null);
+  useEffect(() => () => { if (drag.current) cancelAnimationFrame(drag.current.frame); }, []);
   const [localCategories, setLocalCategories] = useState<CategoryItem[]>(
     JSON.parse(JSON.stringify(categories)).map((c: any) => ({
       ...c,
@@ -43,6 +60,45 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   const [selectedCategoryToAdd, setSelectedCategoryToAdd] = useState('');
   const [newCatName, setNewCatName] = useState('');
   const [activeCategoryType, setActiveCategoryType] = useState<'expense' | 'income'>('expense');
+
+  function moveBudget(from: number, to: number) {
+    setLocalBudgets(previous => {
+      if (from === to || !previous[from] || !previous[to]) return previous;
+      const next = [...previous];
+      const [moved] = next.splice(from, 1);
+      next.splice(to, 0, moved);
+      return next;
+    });
+  }
+
+  function trackBudgetDrag() {
+    const active = drag.current;
+    if (!active || !settingsScroll.current || !budgetRows.current) return;
+    const bounds = settingsScroll.current.getBoundingClientRect();
+    if (active.y < bounds.top + 40) settingsScroll.current.scrollTop -= 10;
+    if (active.y > bounds.bottom - 40) settingsScroll.current.scrollTop += 10;
+    const rows = Array.from(budgetRows.current.children as HTMLCollection);
+    const target = rows.findIndex(row => {
+      const rect = row.getBoundingClientRect();
+      return active.y < rect.top + rect.height / 2;
+    });
+    const slot = target < 0 ? rows.length : target;
+    const to = slot > active.from ? slot - 1 : slot;
+    if (to !== active.to) {
+      active.to = to;
+      setDropTarget({ from: active.from, to });
+    }
+    active.frame = requestAnimationFrame(trackBudgetDrag);
+  }
+
+  function finishBudgetDrag(event: React.PointerEvent<HTMLButtonElement>, cancelled: boolean) {
+    const active = drag.current;
+    if (!active || active.pointerId !== event.pointerId) return;
+    cancelAnimationFrame(active.frame);
+    drag.current = null;
+    setDropTarget(null);
+    if (!cancelled) moveBudget(active.from, active.to);
+  }
 
   const handleBudgetChange = (index: number, field: 'limit' | 'description', val: string) => {
     setLocalBudgets(prev => {
@@ -195,13 +251,19 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
     setIsSaving(true);
     try {
       // 串行保存以定位具体哪个表报错，或者用 Promise.allSettled
-      if (JSON.stringify(localBudgets) !== JSON.stringify(initialBudgets.current)) {
+      const previous = new Map(initialBudgets.current.map(budget => [budget.category, budget]));
+      if (localBudgets.length !== previous.size ||
+          localBudgets.some(budget => JSON.stringify(budget) !== JSON.stringify(previous.get(budget.category)))) {
         await onSaveBudgets(localBudgets, initialBudgets.current.filter(old => !localBudgets.some(b => b.category === old.category)).map(b => b.category));
         initialBudgets.current = localBudgets;
       }
       if (JSON.stringify(localCategories) !== JSON.stringify(initialCategories.current)) {
         await onSaveCategories(localCategories, initialCategories.current.filter(old => !localCategories.some(c => c.id === old.id)).map(c => c.id));
         initialCategories.current = localCategories;
+      }
+      const order = localBudgets.map(budget => budget.category);
+      if (JSON.stringify(order) !== JSON.stringify(orderedBudgets(budgets).map(budget => budget.category))) {
+        localStorage.setItem(budgetOrderKey, JSON.stringify(order));
       }
       onClose();
     } catch (error: any) {
@@ -232,7 +294,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
         </div>
 
         {settingsError && <p className="mb-3 text-sm text-red-700" role="alert">{settingsError}</p>}
-        <fieldset disabled={isSaving} className="ledger-settings-body overflow-y-auto pr-1 custom-scrollbar">
+        <fieldset ref={settingsScroll} disabled={isSaving} className="ledger-settings-body overflow-y-auto pr-1 custom-scrollbar">
           {activeTab === 'budgets' && (
             <div className="space-y-3">
               <div className="flex flex-wrap gap-2 p-3 bg-indigo-50 rounded-lg border border-gray-200 items-center">
@@ -248,10 +310,35 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                  }}>＋ 新建分类并添加预算</button>
               </div>
               {!localBudgets.length && <p className="text-sm text-gray-600">还没有年度预算，可以从上方添加。</p>}
+              {localBudgets.length > 1 && <p className="text-sm text-gray-600">按住左侧手柄上下拖动，保存后记住顺序。</p>}
+              <div ref={budgetRows} className="space-y-3">
               {localBudgets.map((budget, index) => (
-                  <div key={budget.category} className="p-3 bg-white border border-gray-200 rounded-lg flex flex-col gap-2">
+                  <div key={budget.category} data-budget-drop={dropTarget?.to === index && dropTarget.from !== index
+                    ? (dropTarget.from < index ? 'after' : 'before') : undefined}
+                    className="ledger-budget-card p-3 bg-white border border-gray-200 rounded-lg flex flex-col gap-2">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="font-medium text-gray-700">{budget.category}</span>
+                        <div className="flex min-w-0 items-center gap-1">
+                          <button type="button" className="ledger-budget-grip" aria-label={`拖动排序：${budget.category}，可用上下方向键`}
+                            disabled={localBudgets.length < 2}
+                            onKeyDown={event => {
+                              if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+                              event.preventDefault();
+                              moveBudget(index, index + (event.key === 'ArrowUp' ? -1 : 1));
+                            }}
+                            onPointerDown={event => {
+                              if (event.button !== 0 || drag.current) return;
+                              event.currentTarget.setPointerCapture(event.pointerId);
+                              drag.current = { from: index, to: index, pointerId: event.pointerId, y: event.clientY, frame: requestAnimationFrame(trackBudgetDrag) };
+                              setDropTarget({ from: index, to: index });
+                            }}
+                            onPointerMove={event => { if (drag.current?.pointerId === event.pointerId) drag.current.y = event.clientY; }}
+                            onPointerUp={event => finishBudgetDrag(event, false)}
+                            onPointerCancel={event => finishBudgetDrag(event, true)}
+                            onLostPointerCapture={event => finishBudgetDrag(event, true)}>
+                            <GripVertical size={18} aria-hidden="true" />
+                          </button>
+                          <span className="font-medium text-gray-700">{budget.category}</span>
+                        </div>
                         <div className="flex items-center gap-2">
                             <span className="text-gray-400 text-sm">¥</span>
                             <input aria-label={`${budget.category}预算金额`} type="number" min="0" step="0.01" inputMode="decimal" value={budget.limit} onChange={(e) => handleBudgetChange(index, 'limit', e.target.value)} className="w-24 px-2 bg-gray-50 border border-gray-200 rounded-lg text-right font-mono"/>
@@ -261,6 +348,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                     <input aria-label={`${budget.category}预算说明`} type="text" placeholder="预算说明（选填）" value={budget.description || ''} onChange={(e) => handleBudgetChange(index, 'description', e.target.value)} className="w-full px-2 text-gray-700 bg-gray-50 rounded"/>
                   </div>
               ))}
+              </div>
             </div>
           )}
 

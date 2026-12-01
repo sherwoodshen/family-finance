@@ -573,6 +573,10 @@ alter table categories add column if not exists "subTags" text[];`}
               transactions={transactions}
               onSave={handleSaveBillItem}
               onUndoSave={handleUndoBillItem}
+              onCloudTransactions={(added, removed) => setTransactions(previous => {
+                const affected = new Set([...removed, ...added.map(transaction => transaction.id)]);
+                return [...added, ...previous.filter(transaction => !affected.has(transaction.id))];
+              })}
               onAddTag={saveBillCategoryTag}
               onClose={closeBillImport}
             />

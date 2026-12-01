@@ -118,6 +118,10 @@
 .ledger-settings-body { min-width: 0; max-height: min(62dvh, 660px); }
 .ledger-settings button, .ledger-settings input, .ledger-settings select { min-height: 44px; }
 .ledger-settings input, .ledger-settings select { font-size: 16px; }
+.ledger-budget-grip { display: grid; place-items: center; width: 44px; flex: none; color: var(--muted); touch-action: none; cursor: grab; user-select: none; }
+.ledger-budget-grip:active { cursor: grabbing; color: var(--green); }
+.ledger-budget-card[data-budget-drop="before"] { box-shadow: 0 -3px 0 var(--green); }
+.ledger-budget-card[data-budget-drop="after"] { box-shadow: 0 3px 0 var(--green); }
 @media (min-width: 760px) {
   .ledger-entry { padding-top: 5vh; }
   .ledger-summary-content { max-width: 690px; }

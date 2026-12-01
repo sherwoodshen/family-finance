@@ -5,7 +5,7 @@ import type { Budget, CategoryItem, Transaction, TransactionType } from '../type
 import { readBillFile, parseBankBill } from '../services/billParsing';
 import { createBillSession, findPossibleBillDuplicate, suggestBillClassification } from '../services/billImportReview';
 import { readBillSessions, writeBillSession } from '../services/billImportSession';
-import { billCloud, BillSyncConflict, checkCloudBill, readCloudBills, saveCloudBill } from '../services/billCloudSession';
+import { applyCloudReview, billCloud, BillSyncConflict, checkCloudBill, readCloudBills, saveCloudBill } from '../services/billCloudSession';
 import '../bill-import.css';
 
 const SOURCE_LABELS: Record<BillSource, string> = { wechat: '微信支付', alipay: '支付宝', bank: '银行卡' };
@@ -19,6 +19,7 @@ interface BillImportProps {
   transactions: Transaction[];
   onSave: (item: BillReviewItem) => Promise<{ transaction: Transaction; inserted: boolean }>;
   onUndoSave: (item: BillReviewItem) => Promise<boolean>;
+  onCloudTransactions: (added: Transaction[], removed: string[]) => void;
   onAddTag: (categoryId: string, tag: string) => Promise<void>;
   onClose: () => void;
 }
@@ -45,7 +46,7 @@ function updateDecision(session: BillSession, item: BillReviewItem, decision: Bi
 
 function getPendingBatches(batches: BillSession[], categories: CategoryItem[], transactions: Transaction[]) {
   const recorded = new Set(transactions.map(row => row.id));
-  return batches.map(batch => ({ ...batch, items: batch.items.map(item => {
+  return batches.map(batch => batch.revision !== undefined ? batch : ({ ...batch, items: batch.items.map(item => {
     // Older sessions tracked expenses only and did not store a direction.
     const migrated = item.type ? item : { ...item, type: 'expense' as const };
     if (migrated.decision !== 'pending') return migrated;
@@ -56,7 +57,7 @@ function getPendingBatches(batches: BillSession[], categories: CategoryItem[], t
   }) })).filter(batch => batch.items.some(item => item.decision === 'pending'));
 }
 
-export function BillImport({ memberId, categories, budgets, transactions, onSave, onUndoSave, onAddTag, onClose }: BillImportProps) {
+export function BillImport({ memberId, categories, budgets, transactions, onSave, onUndoSave, onCloudTransactions, onAddTag, onClose }: BillImportProps) {
   const titleId = useId();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -129,7 +130,25 @@ export function BillImport({ memberId, categories, budgets, transactions, onSave
   const counts = useMemo(() => session && draftCount(session), [session]);
   const current = useMemo(() => session?.items.find(item => item.decision === 'pending'), [session]);
   const actualScreen = screen === 'review' && !current ? 'finish' : screen;
-  const possibleDuplicate = useMemo(() => !!current && findPossibleBillDuplicate(current, transactions), [current, transactions]);
+  const possibleDuplicate = useMemo(() => !!current && (transactions.some(row => row.id === current.id)
+    || findPossibleBillDuplicate(current, transactions)), [current, transactions]);
+  const bulkCandidates = useMemo(() => {
+    if (!session) return [];
+    const recorded = new Set(transactions.map(t => t.id));
+    const key = (item: BillReviewItem) => JSON.stringify([item.type, item.date, item.amountCents, item.merchant.trim().toLowerCase()]);
+    const seen = new Set<string>();
+    const repeated = new Set<string>();
+    for (const item of session.items) {
+      if (item.decision !== 'pending') continue;
+      const fingerprint = key(item);
+      if (seen.has(fingerprint)) repeated.add(fingerprint);
+      seen.add(fingerprint);
+    }
+    return session.items.filter(item => item.decision === 'pending' && !item.reviewOnly && !item.reviewReason
+      && item.merchant.trim() && !repeated.has(key(item)) && !recorded.has(item.id)
+      && categories.some(category => category.type === item.type && category.name === item.category)
+      && !item.possibleDuplicate && !findPossibleBillDuplicate(item, transactions)).slice(0, 20);
+  }, [session, transactions, categories]);
 
   async function run(kind: Operation, action: () => Promise<void>, fallback: string) {
     if (working.current) return;
@@ -148,9 +167,9 @@ export function BillImport({ memberId, categories, budgets, transactions, onSave
     finally { working.current = false; setOperation(null); }
   }
 
-  async function persist(next: BillSession, target?: Screen): Promise<boolean> {
+  async function persist(next: BillSession, target?: Screen, createInCloud = false): Promise<boolean> {
     try {
-      if (next.revision !== undefined || (cloudReady && target === 'summary')) {
+      if (next.revision !== undefined || createInCloud) {
         if (!cloudReady) throw new Error('请重新登录云同步账号。');
         next = await saveCloudBill(memberId, next);
         setCloudBatches(previous => getPendingBatches([next, ...previous.filter(batch => batch.id !== next.id)],
@@ -162,7 +181,7 @@ export function BillImport({ memberId, categories, budgets, transactions, onSave
     }
     catch (err) {
       if (err instanceof BillSyncConflict) throw err;
-      setError(next.revision !== undefined || cloudReady ? '云端进度保存失败，请检查连接后重试。' : progressError);
+      setError(next.revision !== undefined || createInCloud ? '云端进度保存失败，请检查连接后重试。' : progressError);
       return false;
     }
     setSession(next);
@@ -173,10 +192,40 @@ export function BillImport({ memberId, categories, budgets, transactions, onSave
 
   async function acceptBill(bill: ParsedBill): Promise<boolean> {
     const next = createBillSession(bill, categoriesRef.current, transactionsRef.current);
-    if (!await persist(next, 'summary')) return false;
+    if (!await persist(next, 'summary', cloudReady)) return false;
     setBankTable(null);
     setFile(null);
     return true;
+  }
+
+  async function commitCloudReview(batch: BillSession, ids: string[], action: 'save' | 'skip' | 'undo') {
+    if (!cloudReady) throw new Error('请重新登录云同步账号。');
+    const result = await applyCloudReview(batch, ids, action);
+    onCloudTransactions(result.transactions, result.removed);
+    setSession(result.session);
+    setCloudBatches(previous => [result.session, ...previous.filter(item => item.id !== batch.id)]
+      .filter(item => item.items.some(row => row.decision === 'pending')));
+  }
+
+  function confirmBulk() {
+    if (!session || bulkCandidates.length < 2) return;
+    void run('save', async () => {
+      if (session.revision !== undefined) {
+        await commitCloudReview(session, bulkCandidates.map(item => item.id), 'save');
+        setScreen('review');
+        return;
+      }
+      let next = session;
+      for (const item of bulkCandidates) {
+        const result = await onSave(item);
+        next = updateDecision(next, item, result.inserted ? 'saved' : 'duplicate');
+        if (!await persist(next, 'summary')) {
+          setRecovery({ session: next, screen: 'summary' });
+          return;
+        }
+      }
+      setScreen('review');
+    }, '批量入账未完成。已保存的账目会保留，请核对后重试。');
   }
 
   function openFile(selected: File, pass?: string) {
@@ -242,7 +291,7 @@ export function BillImport({ memberId, categories, budgets, transactions, onSave
 
   function decide(decision: 'saved' | 'skipped') {
     if (!session || !current || working.current || recovery) return;
-    if (transactionsRef.current.some(row => row.id === current.id)) {
+    if (session.revision === undefined && transactionsRef.current.some(row => row.id === current.id)) {
       void run('progress', async () => { await persist(updateDecision(session, current, 'duplicate')); }, progressError);
       return;
     }
@@ -257,7 +306,10 @@ export function BillImport({ memberId, categories, budgets, transactions, onSave
       }
     }
     void run(decision === 'saved' ? 'save' : 'progress', async () => {
-      await checkCloudBill(memberId, session);
+      if (session.revision !== undefined) {
+        await commitCloudReview(session, [current.id], decision === 'saved' ? 'save' : 'skip');
+        return;
+      }
       const result = decision === 'saved' ? await onSave(current) : null;
       const next = updateDecision(session, current, result?.inserted === false ? 'duplicate' : decision);
       if (!await persist(next) && result) setRecovery({ session: next });
@@ -280,7 +332,11 @@ export function BillImport({ memberId, categories, budgets, transactions, onSave
     const row = session.items.find(item => item.id === action.id && item.decision === action.decision);
     if (!row) return;
     void run('progress', async () => {
-      await checkCloudBill(memberId, session);
+      if (session.revision !== undefined) {
+        await commitCloudReview(session, [row.id], 'undo');
+        setScreen('review');
+        return;
+      }
       if (action.decision === 'saved' && !await onUndoSave(row)) {
         if (await persist({ ...session, lastAction: undefined })) setError('这笔账已在账本中变更，请从账本核对。');
         return;
@@ -429,6 +485,15 @@ export function BillImport({ memberId, categories, budgets, transactions, onSave
               </details>}
               {error && <p className="bill-alert" role="alert">{error}</p>}
               {actualScreen === 'summary' && counts.pending === 0 && <p className="bill-status">这份账单没有待审核的流水。</p>}
+              {actualScreen === 'summary' && bulkCandidates.length > 1 && <details className="bill-excluded">
+                <summary>预览可批量确认的 {bulkCandidates.length} 笔</summary>
+                <ul>{bulkCandidates.map(item => <li key={item.id}>
+                  {item.type === 'income' ? '收入' : '支出'} · ¥{YUAN.format(item.amountCents / 100)} · {item.merchant} · {item.category}
+                </li>)}</ul>
+                <p>确认后只可通过「撤销」退回最近一笔，不会撤销整批。</p>
+                <button type="button" className="bill-action bill-primary" disabled={busy || !!recovery}
+                  onClick={confirmBulk}>确认这 {bulkCandidates.length} 笔入账</button>
+              </details>}
             </div>
           )}
           {actualScreen === 'review' && current && session && counts && (
