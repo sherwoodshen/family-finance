@@ -23,6 +23,35 @@ create policy bill_review_owner on public.bill_review_batches for all to authent
     using (owner_id = (select auth.uid()) and member_id = (select auth.jwt()->'app_metadata'->>'bill_member_id'))
     with check (owner_id = (select auth.uid()) and member_id = (select auth.jwt()->'app_metadata'->>'bill_member_id'));
 
+alter table public.transactions add column if not exists bill_source_ids uuid[];
+create index if not exists transactions_bill_source_ids_idx
+    on public.transactions using gin (bill_source_ids) where bill_source_ids is not null;
+
+create or replace function public.guard_bill_source_overlap() returns trigger
+language plpgsql security invoker set search_path = ''
+as $$
+declare
+    source_ids uuid[] := coalesce(new.bill_source_ids, array[new.id]);
+    source_id uuid;
+begin
+    -- Lock original IDs in a shared order so simultaneous overlapping imports serialize.
+    for source_id in select distinct unnest(source_ids) as id order by id loop
+        perform pg_advisory_xact_lock(hashtextextended(source_id::text, 6613));
+    end loop;
+    if exists (
+        select 1 from public.transactions t where t.id <> new.id
+          and (t.id = any(source_ids) or (t.bill_source_ids is not null and t.bill_source_ids && source_ids))
+    ) then
+        raise sqlstate 'PT422' using message = 'Bill source already recorded';
+    end if;
+    return new;
+end;
+$$;
+revoke all on function public.guard_bill_source_overlap() from public, anon, authenticated;
+drop trigger if exists guard_bill_source_overlap on public.transactions;
+create trigger guard_bill_source_overlap before insert or update of bill_source_ids on public.transactions
+    for each row execute function public.guard_bill_source_overlap();
+
 create or replace function public.apply_bill_review(
     batch_id text, expected_revision integer, item_ids text[], action text
 ) returns jsonb
@@ -41,6 +70,7 @@ declare
     member_name text;
     details text;
     item_tags text[];
+    source_ids uuid[];
     changed jsonb := '[]'::jsonb;
     removed jsonb := '[]'::jsonb;
 begin
@@ -75,7 +105,11 @@ begin
             raise sqlstate 'PT409' using message = 'Review item changed';
         end if;
 
-        details := coalesce(nullif(concat_ws(' · ', nullif(btrim(item->>'merchant'), ''),
+        source_ids := null;
+        if jsonb_typeof(item->'mergedItems') = 'array' then
+            source_ids := array(select (line->>'id')::uuid from jsonb_array_elements(item->'mergedItems') as line);
+        end if;
+        details := coalesce(nullif(concat_ws(case when source_ids is null then ' · ' else chr(10) end, nullif(btrim(item->>'merchant'), ''),
             case when btrim(item->>'description') <> btrim(item->>'merchant')
                 then nullif(btrim(item->>'description'), '') end), ''), item->>'category');
         if coalesce(item->>'time', '') <> '' then details := details || ' · ' || (item->>'time'); end if;
@@ -87,9 +121,9 @@ begin
                 or not exists (select 1 from public.categories c where c.name = item->>'category' and c.type = item->>'type') then
                 raise exception 'Review item requires validation';
             end if;
-            insert into public.transactions (id, date, amount, type, category, description, tags, "userId", "userName")
+            insert into public.transactions (id, date, amount, type, category, description, tags, "userId", "userName", bill_source_ids)
               values (item_id::uuid, item->>'date', (item->>'amountCents')::numeric / 100,
-                item->>'type', item->>'category', details, item_tags, batch.member_id, member_name)
+                item->>'type', item->>'category', details, item_tags, batch.member_id, member_name, source_ids)
               on conflict (id) do nothing returning * into transaction_row;
             if found then
                 next_decision := 'saved';

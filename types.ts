@@ -23,6 +23,7 @@ export interface Transaction {
   type: TransactionType;
   category: string;
   description: string;
+  bill_source_ids?: string[];
   tags: string[]; // New: Custom tags
   userId: string; // Changed from user string to userId for relation
   userName: string; // Snapshot of name for display

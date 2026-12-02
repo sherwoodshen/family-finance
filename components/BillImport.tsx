@@ -3,7 +3,7 @@ import { ArrowLeft, ArrowRight, Check, CreditCard, FileUp, Pencil, RotateCcw, X 
 import type { BankBillMapping, BankBillTable, BillReviewItem, BillSession, BillSource, ParsedBill } from '../billImportTypes';
 import type { Budget, CategoryItem, Transaction, TransactionType } from '../types';
 import { readBillFile, parseBankBill } from '../services/billParsing';
-import { createBillSession, findPossibleBillDuplicate, suggestBillClassification } from '../services/billImportReview';
+import { omitPendingFriendPay, recordedBillIds, createBillSession, findPossibleBillDuplicate, suggestBillClassification, reorganizePendingBills } from '../services/billImportReview';
 import { readBillSessions, writeBillSession } from '../services/billImportSession';
 import { applyCloudReview, billCloud, BillSyncConflict, checkCloudBill, readCloudBills, saveCloudBill } from '../services/billCloudSession';
 import '../bill-import.css';
@@ -24,14 +24,14 @@ interface BillImportProps {
   onClose: () => void;
 }
 
-type Screen = 'picker' | 'mapping' | 'summary' | 'review' | 'finish';
+type Screen = 'picker' | 'mapping' | 'summary' | 'review' | 'finish' | 'reorganize';
 type Operation = 'read' | 'save' | 'progress';
 
 function draftCount(session: BillSession) {
   const counts = { pending: 0, saved: 0, skipped: 0, duplicate: session.repeated ?? 0, review: 0 };
   for (const item of session.items) {
     counts[item.decision]++;
-    if (item.decision === 'pending' && (item.reviewReason || item.possibleDuplicate || !item.category)) counts.review++;
+    if (item.decision === 'pending' && (item.reviewReason || item.possibleDuplicate || item.classificationConflict || !item.category)) counts.review++;
   }
   return counts;
 }
@@ -45,14 +45,16 @@ function updateDecision(session: BillSession, item: BillReviewItem, decision: Bi
 }
 
 function getPendingBatches(batches: BillSession[], categories: CategoryItem[], transactions: Transaction[]) {
-  const recorded = new Set(transactions.map(row => row.id));
+  const recorded = recordedBillIds(transactions);
   return batches.map(batch => batch.revision !== undefined ? batch : ({ ...batch, items: batch.items.map(item => {
     // Older sessions tracked expenses only and did not store a direction.
     const migrated = item.type ? item : { ...item, type: 'expense' as const };
     if (migrated.decision !== 'pending') return migrated;
     if (recorded.has(migrated.id)) return { ...migrated, decision: 'duplicate' as const };
     return migrated.category || migrated.reviewOnly ? migrated : {
-      ...migrated, ...suggestBillClassification(migrated, categories, transactions),
+      ...migrated, ...(migrated.classificationOrigin === 'manual' ? {} : {
+        ...suggestBillClassification(migrated, categories, transactions), classificationOrigin: 'suggested' as const,
+      }),
     };
   }) })).filter(batch => batch.items.some(item => item.decision === 'pending'));
 }
@@ -128,27 +130,12 @@ export function BillImport({ memberId, categories, budgets, transactions, onSave
   }, [memberId]);
 
   const counts = useMemo(() => session && draftCount(session), [session]);
+  const reorganized = useMemo(() => screen === 'reorganize' && session
+    ? reorganizePendingBills(session, categories, transactions) : null, [screen, session, categories, transactions]);
   const current = useMemo(() => session?.items.find(item => item.decision === 'pending'), [session]);
   const actualScreen = screen === 'review' && !current ? 'finish' : screen;
   const possibleDuplicate = useMemo(() => !!current && (transactions.some(row => row.id === current.id)
     || findPossibleBillDuplicate(current, transactions)), [current, transactions]);
-  const bulkCandidates = useMemo(() => {
-    if (!session) return [];
-    const recorded = new Set(transactions.map(t => t.id));
-    const key = (item: BillReviewItem) => JSON.stringify([item.type, item.date, item.amountCents, item.merchant.trim().toLowerCase()]);
-    const seen = new Set<string>();
-    const repeated = new Set<string>();
-    for (const item of session.items) {
-      if (item.decision !== 'pending') continue;
-      const fingerprint = key(item);
-      if (seen.has(fingerprint)) repeated.add(fingerprint);
-      seen.add(fingerprint);
-    }
-    return session.items.filter(item => item.decision === 'pending' && !item.reviewOnly && !item.reviewReason
-      && item.merchant.trim() && !repeated.has(key(item)) && !recorded.has(item.id)
-      && categories.some(category => category.type === item.type && category.name === item.category)
-      && !item.possibleDuplicate && !findPossibleBillDuplicate(item, transactions)).slice(0, 20);
-  }, [session, transactions, categories]);
 
   async function run(kind: Operation, action: () => Promise<void>, fallback: string) {
     if (working.current) return;
@@ -162,12 +149,14 @@ export function BillImport({ memberId, categories, budgets, transactions, onSave
         resetPicker();
         try { await refreshCloud(); } catch { setCloudBatches([]); }
       }
-      setError((kind === 'read' || err instanceof BillSyncConflict) && err instanceof Error ? err.message : fallback);
+      setError(kind === 'save' && typeof err === 'object' && err !== null && 'code' in err && err.code === 'PT422'
+        ? '有原始流水已入账。请刷新账本后核对；小票可拆开逐笔审核。'
+        : (kind === 'read' || err instanceof BillSyncConflict) && err instanceof Error ? err.message : fallback);
     }
     finally { working.current = false; setOperation(null); }
   }
 
-  async function persist(next: BillSession, target?: Screen, createInCloud = false): Promise<boolean> {
+  async function persist(next: BillSession, target?: Screen, createInCloud = false): Promise<BillSession | null> {
     try {
       if (next.revision !== undefined || createInCloud) {
         if (!cloudReady) throw new Error('请重新登录云同步账号。');
@@ -182,12 +171,12 @@ export function BillImport({ memberId, categories, budgets, transactions, onSave
     catch (err) {
       if (err instanceof BillSyncConflict) throw err;
       setError(next.revision !== undefined || createInCloud ? '云端进度保存失败，请检查连接后重试。' : progressError);
-      return false;
+      return null;
     }
     setSession(next);
     setRecovery(null);
     if (target) setScreen(target);
-    return true;
+    return next;
   }
 
   async function acceptBill(bill: ParsedBill): Promise<boolean> {
@@ -207,25 +196,16 @@ export function BillImport({ memberId, categories, budgets, transactions, onSave
       .filter(item => item.items.some(row => row.decision === 'pending')));
   }
 
-  function confirmBulk() {
-    if (!session || bulkCandidates.length < 2) return;
-    void run('save', async () => {
-      if (session.revision !== undefined) {
-        await commitCloudReview(session, bulkCandidates.map(item => item.id), 'save');
-        setScreen('review');
-        return;
-      }
-      let next = session;
-      for (const item of bulkCandidates) {
-        const result = await onSave(item);
-        next = updateDecision(next, item, result.inserted ? 'saved' : 'duplicate');
-        if (!await persist(next, 'summary')) {
-          setRecovery({ session: next, screen: 'summary' });
-          return;
-        }
-      }
-      setScreen('review');
-    }, '批量入账未完成。已保存的账目会保留，请核对后重试。');
+  function splitCurrentReceipt() {
+    if (!session || !current?.mergedItems || recovery) return;
+    const recorded = recordedBillIds(transactionsRef.current);
+    const items = session.items.flatMap(item => item.id !== current.id ? [item] :
+      item.mergedItems!.map(row => ({
+        ...row,
+        ...(item.classificationOrigin === 'manual' ? { category: item.category, tags: item.tags, classificationOrigin: 'manual' as const } : {}),
+        reviewIndividually: true, decision: recorded.has(row.id) ? 'duplicate' as const : row.decision,
+      })));
+    void run('progress', async () => { await persist({ ...session, items }); }, progressError);
   }
 
   function openFile(selected: File, pass?: string) {
@@ -283,7 +263,7 @@ export function BillImport({ memberId, categories, budgets, transactions, onSave
       await onAddTag(categoryId, tag);
       saved = true;
       const next = { ...session, items: session.items.map(item => item.id === current.id
-        ? { ...item, tags: [...new Set([...item.tags, tag])] } : item) };
+        ? { ...item, tags: [...new Set([...item.tags, tag])], classificationOrigin: 'manual' as const, classificationConflict: false } : item) };
       if (!await persist(next)) setRecovery({ session: next });
     }, '新标签保存失败，请重试。');
     return saved;
@@ -291,11 +271,16 @@ export function BillImport({ memberId, categories, budgets, transactions, onSave
 
   function decide(decision: 'saved' | 'skipped') {
     if (!session || !current || working.current || recovery) return;
-    if (session.revision === undefined && transactionsRef.current.some(row => row.id === current.id)) {
+    const recorded = recordedBillIds(transactionsRef.current);
+    if (session.revision === undefined && recorded.has(current.id)) {
       void run('progress', async () => { await persist(updateDecision(session, current, 'duplicate')); }, progressError);
       return;
     }
     if (decision === 'saved') {
+      if (current.mergedItems?.some(item => recorded.has(item.id))) {
+        setError('小票中有流水已经入账，请拆开小票后核对剩余流水。');
+        return;
+      }
       if (current.reviewOnly) {
         setError(current.reviewReason || '这条退款流水请在原消费中核对。');
         return;
@@ -320,7 +305,7 @@ export function BillImport({ memberId, categories, budgets, transactions, onSave
     if (!session || !current || current.reviewOnly || recovery) return;
     void run('progress', async () => {
       await checkCloudBill(memberId, session);
-      const updated = { ...current, ...changes };
+      const updated: BillReviewItem = { ...current, ...changes, classificationOrigin: 'manual', classificationConflict: false };
       updated.possibleDuplicate = findPossibleBillDuplicate(updated, transactionsRef.current);
       await persist({ ...session, items: session.items.map(item => item.id === updated.id ? updated : item) });
     }, progressError);
@@ -350,7 +335,7 @@ export function BillImport({ memberId, categories, budgets, transactions, onSave
 
   const title = actualScreen === 'review' ? '审核账单' : '导入账单';
   const busy = operation !== null;
-  const excluded = session ? session.excluded.income + session.excluded.nonExpense + session.excluded.invalid : 0;
+  const excluded = session ? session.excluded.income + session.excluded.nonExpense + session.excluded.invalid + (session.excluded.friendPay ?? 0) : 0;
 
   return (
     <dialog ref={dialogRef} className="bill-import" aria-labelledby={titleId} onCancel={event => { event.preventDefault(); close(); }}>
@@ -359,7 +344,7 @@ export function BillImport({ memberId, categories, budgets, transactions, onSave
           <div className="bill-width">
             <button type="button" className="bill-icon-action" aria-label={screen === 'picker' ? '返回账本' : '返回导入账单'} disabled={busy || !!recovery} onClick={close}><ArrowLeft size={21} /></button>
             <h1 id={titleId}>{title}</h1>
-            {(actualScreen === 'review' || actualScreen === 'finish') && session?.lastAction && (
+            {(actualScreen === 'review' || actualScreen === 'summary' || actualScreen === 'finish') && session?.lastAction && (
               <button type="button" className="bill-icon-action" disabled={busy || !!recovery} onClick={undo}><RotateCcw size={16} />撤销</button>
             )}
           </div>
@@ -412,11 +397,20 @@ export function BillImport({ memberId, categories, budgets, transactions, onSave
               </section>}
               {visibleBatches.length > 0 && <section className="bill-batches" aria-label="待审核账单">
                 <h2>待审核账单</h2>
-                {visibleBatches.map(batch => <button key={batch.id} type="button" disabled={busy}
-                  onClick={() => { setError(''); setSession(batch); setScreen('review'); }}>
-                  <span><strong>{SOURCE_LABELS[batch.source]} · {batch.revision === undefined ? '本机' : '已同步'}</strong><span>{batch.fileName}</span></span>
-                  <span>剩 {draftCount(batch).pending} 笔 <ArrowRight size={16} /></span>
-                </button>)}
+                {visibleBatches.map(batch => <div className="bill-batch-entry" key={batch.id}>
+                  <button type="button" disabled={busy} onClick={() => {
+                    const filtered = omitPendingFriendPay(batch);
+                    setError('');
+                    if (filtered === batch) { setSession(batch); setScreen('review'); }
+                    else void run('progress', async () => { await persist(filtered, 'review'); }, progressError);
+                  }}>
+                    <span><strong>{SOURCE_LABELS[batch.source]} · {batch.revision === undefined ? '本机' : '已同步'}</strong><span>{batch.fileName}</span></span>
+                    <span>剩 {draftCount(batch).pending} 笔 <ArrowRight size={16} /></span>
+                  </button>
+                  <button type="button" className="bill-text-action" disabled={busy} onClick={() => {
+                    setError(''); setSession(batch); setScreen('reorganize');
+                  }}>按新规则重新整理</button>
+                </div>)}
               </section>}
               <h2>选择账单文件</h2>
               <p className="bill-help">微信 XLSX、支付宝 ZIP 或 CSV、银行卡 XLSX 或 CSV。</p>
@@ -461,6 +455,20 @@ export function BillImport({ memberId, categories, budgets, transactions, onSave
               <button type="button" className="bill-text-action" disabled={busy} onClick={resetPicker}>选其他文件</button>
             </div>
           )}
+          {session && counts && reorganized && (
+            <div className="bill-width bill-flow">
+              <h2>按新规则重新整理</h2>
+              <p className="bill-name">{session.fileName}</p>
+              <dl className="bill-counts">
+                <div><dt>当前待审核</dt><dd>{counts.pending} 笔</dd></div>
+                <div><dt>整理后待审核</dt><dd>{draftCount(reorganized).pending} 笔</dd></div>
+                <div><dt>新排除的亲友代付</dt><dd>{(reorganized.excluded.friendPay ?? 0) - (session.excluded.friendPay ?? 0)} 笔</dd></div>
+              </dl>
+              <p className="bill-help">只重新整理待审核项，不会自动入账。手动分类、已入账和已跳过的记录保持原样。</p>
+              <p className="bill-help">旧批次未标记分类来源时，已填写的分类和标签会保留，避免覆盖你的选择。</p>
+              {error && <p className="bill-alert" role="alert">{error}</p>}
+            </div>
+          )}
           {session && counts && (actualScreen === 'summary' || actualScreen === 'finish') && (
             <div className="bill-width bill-flow">
               <h2>{actualScreen === 'finish' ? '导入结果' : `${SOURCE_LABELS[session.source]}账单`}</h2>
@@ -481,19 +489,13 @@ export function BillImport({ memberId, categories, budgets, transactions, onSave
                   {session.excluded.income > 0 && <li>收入 {session.excluded.income} 笔</li>}
                   {session.excluded.nonExpense > 0 && <li>非消费或已全额退款 {session.excluded.nonExpense} 笔</li>}
                   {session.excluded.invalid > 0 && <li>日期、金额或收支方向无法读取 {session.excluded.invalid} 笔</li>}
+                  {!!session.excluded.friendPay && <li>亲友代付 {session.excluded.friendPay} 笔（不计支出）</li>}
                 </ul>
               </details>}
               {error && <p className="bill-alert" role="alert">{error}</p>}
               {actualScreen === 'summary' && counts.pending === 0 && <p className="bill-status">这份账单没有待审核的流水。</p>}
-              {actualScreen === 'summary' && bulkCandidates.length > 1 && <details className="bill-excluded">
-                <summary>预览可批量确认的 {bulkCandidates.length} 笔</summary>
-                <ul>{bulkCandidates.map(item => <li key={item.id}>
-                  {item.type === 'income' ? '收入' : '支出'} · ¥{YUAN.format(item.amountCents / 100)} · {item.merchant} · {item.category}
-                </li>)}</ul>
-                <p>确认后只可通过「撤销」退回最近一笔，不会撤销整批。</p>
-                <button type="button" className="bill-action bill-primary" disabled={busy || !!recovery}
-                  onClick={confirmBulk}>确认这 {bulkCandidates.length} 笔入账</button>
-              </details>}
+              {actualScreen === 'summary' && session.items.some(item => item.mergedItems) &&
+                <p className="bill-help">同月同类消费已合并为待审核小票。每张小票入账后是一条流水，明细保留在备注。</p>}
             </div>
           )}
           {actualScreen === 'review' && current && session && counts && (
@@ -505,16 +507,26 @@ export function BillImport({ memberId, categories, budgets, transactions, onSave
               <progress value={session.items.length - counts.pending} max={session.items.length} aria-label="账单审核进度" />
               <div className="bill-stage" key={current.id}>
                 <SwipeBillCard item={current} possibleDuplicate={possibleDuplicate} disabled={busy || !!recovery} onDecision={decide}
-                  onEdit={() => { if (!current.reviewOnly) { setError(''); setEditing(current); } }} />
+                  onEdit={() => { if (!current.reviewOnly && !current.mergedItems) { setError(''); setEditing(current); } }} />
+                {current.mergedItems && <details className="bill-receipt">
+                  <summary>查看原始明细（{current.mergedItems.length} 笔）</summary>
+                  <div className="bill-receipt-body">
+                    <ul className="bill-receipt-rows">{current.mergedItems.map(item => <li key={item.id}>
+                      <span><strong>{item.merchant || item.description}</strong><small>{item.date} {item.time}</small></span>
+                      <strong>¥{YUAN.format(item.amountCents / 100)}</strong>
+                    </li>)}</ul>
+                    <button type="button" className="bill-action" disabled={busy || !!recovery} onClick={splitCurrentReceipt}>拆开逐笔审核</button>
+                  </div>
+                </details>}
                 {!current.reviewOnly && <div key={`${current.type}:${current.category}`}><BillClassification item={current} categories={categories} budgets={budgets}
                   disabled={busy || !!recovery} onType={type => {
-                    if (type === current.type) return;
+                    if (type === current.type || current.mergedItems) return;
                     changeClassification({ type, ...suggestBillClassification({ ...current, type }, categories, transactions) });
                   }} onCategory={category => changeClassification({ category, tags: [] })}
                   onAddTag={addClassificationTag} onTag={tag => changeClassification({
                     tags: current.tags.includes(tag) ? current.tags.filter(value => value !== tag) : [...current.tags, tag],
                   })} /></div>}
-                <p className="bill-card-hint">{current.reviewOnly ? '左滑跳过此流水' : '左滑跳过 · 右滑入账 · 点按卡片编辑其他字段'}</p>
+                <p className="bill-card-hint">{current.mergedItems ? '小票将以合计金额入账，明细自动写入备注。' : current.reviewOnly ? '左滑跳过此流水' : '左滑跳过 · 右滑入账 · 点按卡片编辑其他字段'}</p>
                 {error && !editing && <p className="bill-alert" role="alert">{error}</p>}
               </div>
             </div>
@@ -525,6 +537,13 @@ export function BillImport({ memberId, categories, budgets, transactions, onSave
             <button type="button" className="bill-action bill-primary" disabled={busy} onClick={() => void run('progress', async () => {
               await persist(recovery.session, recovery.screen);
             }, progressError)}>重试保存进度</button>
+          </div></footer>
+        ) : reorganized ? (
+          <footer className="bill-footer"><div className="bill-width">
+            <button type="button" className="bill-action bill-primary" disabled={busy} onClick={() => void run('progress', async () => {
+              await persist(reorganized, 'summary');
+            }, progressError)}>确认重新整理</button>
+            <button type="button" className="bill-text-action" disabled={busy} onClick={resetPicker}>取消</button>
           </div></footer>
         ) : actualScreen === 'review' && current ? (
           <footer className="bill-footer"><div className="bill-width bill-review-actions">
@@ -537,7 +556,7 @@ export function BillImport({ memberId, categories, budgets, transactions, onSave
         ) : (actualScreen === 'summary' || actualScreen === 'finish') && counts && (
           <footer className="bill-footer"><div className="bill-width">
             {actualScreen === 'summary' && counts.pending > 0
-              ? <button type="button" className="bill-action bill-primary" onClick={() => { setError(''); setScreen('review'); }}>开始审核<ArrowRight size={19} /></button>
+              ? <button type="button" className="bill-action bill-primary" disabled={busy} onClick={() => { setError(''); setScreen('review'); }}>开始审核<ArrowRight size={19} /></button>
               : <button type="button" className="bill-action bill-primary" onClick={onClose}><Check size={19} />返回账本</button>}
             <button type="button" className="bill-text-action" onClick={resetPicker}>选其他文件</button>
           </div></footer>
@@ -546,7 +565,8 @@ export function BillImport({ memberId, categories, budgets, transactions, onSave
       {editing && session && (
         <DraftEditor item={editing} categories={categories} busy={busy} error={error} onClose={close} onSubmit={updated => {
           void run('progress', async () => {
-            const next = { ...session, items: session.items.map(item => item.id === updated.id ? updated : item) };
+            const next: BillSession = { ...session, items: session.items.map(item => item.id === updated.id
+              ? { ...updated, classificationOrigin: 'manual', classificationConflict: false } : item) };
             if (await persist(next)) setEditing(null);
           }, progressError);
         }} />
@@ -554,6 +574,7 @@ export function BillImport({ memberId, categories, budgets, transactions, onSave
     </dialog>
   );
 }
+
 
 function BillClassification({ item, categories, budgets, disabled, onType, onCategory, onTag, onAddTag }: {
   item: BillReviewItem;
@@ -576,7 +597,7 @@ function BillClassification({ item, categories, budgets, disabled, onType, onCat
         <span>收支类型</span>
         <div className="bill-type-options" role="group" aria-label="收支类型">
           <button type="button" disabled={disabled} aria-pressed={item.type === 'expense'} onClick={() => onType('expense')}>支出</button>
-          <button type="button" disabled={disabled} aria-pressed={item.type === 'income'} onClick={() => onType('income')}>收入</button>
+          <button type="button" disabled={disabled || !!item.mergedItems} aria-pressed={item.type === 'income'} onClick={() => onType('income')}>收入</button>
         </div>
       </div>
       <label className="bill-classify-row">
@@ -674,12 +695,13 @@ function SwipeBillCard({ item, possibleDuplicate, disabled, onDecision, onEdit }
       <span className="bill-card-amount">¥{YUAN.format(item.amountCents / 100)}</span>
       <span className="bill-card-merchant">{item.merchant || item.description || '未提供交易对方'}</span>
       <span className="bill-card-when">{item.date}{item.time && ` ${item.time}`}</span>
-      {item.description && item.description !== item.merchant && <span className="bill-card-detail">{item.description}</span>}
+      {!item.mergedItems && item.description && item.description !== item.merchant && <span className="bill-card-detail">{item.description}</span>}
       {item.reviewReason && <span className="bill-card-note">{item.reviewReason}</span>}
       {possibleDuplicate && <span className="bill-card-note">可能和账本里的记录重复，入账前请核对。</span>}
+      {item.classificationConflict && <span className="bill-card-note">历史分类不一致，请核对分类和标签。</span>}
       <span className="bill-card-classification">
         <span>{item.reviewOnly ? '请核对原消费' : item.type === 'income' ? '收入' : '支出'}</span>
-        {!item.reviewOnly && <span><Pencil size={15} />编辑</span>}
+        {!item.reviewOnly && !item.mergedItems && <span><Pencil size={15} />编辑</span>}
       </span>
       {Math.abs(drag) > 20 && <span className="bill-swipe-label" aria-hidden="true" data-side={drag < 0 ? 'left' : 'right'}>
         {drag < 0 ? '跳过' : item.reviewOnly ? '需核对' : '入账'}

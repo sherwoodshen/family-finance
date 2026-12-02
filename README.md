@@ -21,6 +21,8 @@ View your app in AI Studio: https://ai.studio/apps/drive/1QUuIqf_pSAfzav6JD96nY6
 
 ## Cross-device bill review
 
+Monthly receipt review groups expenses with the same calendar month, category and tag set. Friend payments are excluded. Classification can reuse consistent merchant and product matches from the existing ledger; conflicting history stays out of automatic grouping. A confirmed receipt creates one ledger entry dated on its last purchase, with the individual purchases in its note. Rerun the setup SQL before deployment to add source IDs and prevent overlapping imported purchases from being counted twice.
+
 1. Run [the bill review setup SQL](supabase/bill-review-setup.sql) in the project's Supabase SQL Editor. Keep row-level security enabled.
 2. Create or invite the reviewers in Supabase Auth. For each account, set the administrator-managed `auth.users.raw_app_meta_data.bill_member_id` to the existing `public.members.id` as a string. Do this in the SQL Editor as an administrator, never through client-editable user metadata. Sign in again after changing the binding.
 3. Deploy the app with the existing Supabase URL and browser key. In Import Bills, select the existing ledger member and sign into Cloud Sync with that member's email and password on both devices.

@@ -20,6 +20,7 @@ export interface BillExclusions {
   income: number;
   nonExpense: number;
   invalid: number;
+  friendPay?: number;
 }
 
 export interface ParsedBill {
@@ -57,6 +58,10 @@ export interface BillReviewItem extends BillDraft {
   tags: string[];
   decision: 'pending' | 'saved' | 'skipped' | 'duplicate';
   possibleDuplicate?: boolean;
+  reviewIndividually?: boolean;
+  classificationOrigin?: 'suggested' | 'manual';
+  classificationConflict?: boolean;
+  mergedItems?: BillReviewItem[];
 }
 
 export interface BillSession {

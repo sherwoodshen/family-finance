@@ -83,7 +83,11 @@ export const TransactionList: React.FC<TransactionListProps> = ({ transactions, 
             <div className="ledger-row" key={t.id}>
               <div className="ledger-row-icon" aria-hidden="true">{getCategoryIcon(t.category)}</div>
               <div className="ledger-row-copy">
-                <strong>{t.description || t.category}</strong>
+                <strong>{t.bill_source_ids?.length ? t.description.split('\n', 1)[0] : t.description || t.category}</strong>
+                {!!t.bill_source_ids?.length && <details className="ledger-receipt-note">
+                  <summary>查看备注 · {t.bill_source_ids.length} 笔明细</summary>
+                  <div>{t.description.split('\n').slice(1).join('\n')}</div>
+                </details>}
                 <small>{[t.category, t.userName, ...(t.tags ?? []).map(tag => '#' + tag)].filter(Boolean).join(' · ')}</small>
               </div>
               <b className="ledger-row-amount">{t.type === 'income' ? '+' : '−'}¥{t.amount.toFixed(2)}</b>

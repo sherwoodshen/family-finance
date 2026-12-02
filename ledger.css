@@ -138,3 +138,6 @@
   .ledger-period input { width: 111px; }
   .ledger-tools button { flex-direction: column; }
 }
+.ledger-receipt-note { color: var(--ledger-muted, #58655b); font-size: .8rem; }
+.ledger-receipt-note summary { cursor: pointer; padding-block: .5rem; }
+.ledger-receipt-note div { white-space: pre-wrap; overflow-wrap: anywhere; }

@@ -145,6 +145,7 @@ const unsuccessful = /待支付|待付款|等待支付|等待付款|未支付|�
 const incompleteRefund = /退款中|退款申请|待退款|退款失败|退款关闭|退款取消/;
 const balanceMovement = /^(?:零钱(?:提现|充值|通转入|通转出)|余额宝(?:转入|转出)|余额(?:充值|提现)|余利宝(?:转入|转出)|账户(?:充值|提现)|提现|充值提现|信用卡还款|花呗还款|银行卡还款|信用卡自动还款)/;
 const transfer = /转账|红包|转入|转出/;
+const friendPay = /亲友代付/;
 
 function directionOf(value?: Cell): 'income' | 'expense' | 'neither' | undefined {
   const direction = headerName(value);
@@ -180,7 +181,8 @@ function platformBill(fileName: string, rows: Row[], indexes: NonNullable<Return
   const linkedRefundIds = new Set<string>();
 
   for (const row of records) {
-    if (directionOf(row[indexes.direction]) !== 'expense' || refund.test(field(row[indexes.category])) || !parseTimestamp(row[indexes.date])) continue;
+    if (directionOf(row[indexes.direction]) !== 'expense' || friendPay.test(field(row[indexes.category]))
+      || refund.test(field(row[indexes.category])) || !parseTimestamp(row[indexes.date])) continue;
     for (const key of orderKeys(row)) originalsById.set(key, originalsById.has(key) && originalsById.get(key) !== row ? null : row);
   }
   for (const row of records) {
@@ -207,13 +209,17 @@ function platformBill(fileName: string, rows: Row[], indexes: NonNullable<Return
     const timestamp = parseTimestamp(row[indexes.date]);
     const cents = amountInCents(row[indexes.amount]);
     if (timestamp) includeDate(bill, timestamp.date);
+    const category = displayText(row[indexes.category]);
+    if (friendPay.test(category)) {
+      bill.excluded.friendPay = (bill.excluded.friendPay ?? 0) + 1;
+      continue;
+    }
     if (!timestamp || cents == null) {
       bill.excluded.invalid++;
       continue;
     }
 
     const status = field(row[indexes.status]);
-    const category = displayText(row[indexes.category]);
     const direction = directionOf(row[indexes.direction]);
     const merchant = displayText(row[indexes.merchant]);
     const description = [...new Set([displayText(row[indexes.description]), displayText(row[indexes.note])].filter(Boolean))].join(' · ');

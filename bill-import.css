@@ -52,6 +52,14 @@
 .bill-flow { padding-block: clamp(22px, 7vh, 56px) 24px; }
 .bill-flow h2 { font: 700 clamp(24px, 7vw, 34px)/1.25 "Songti SC", "Noto Serif CJK SC", "STSong", Georgia, serif; }
 .bill-help { margin-top: 10px !important; color: var(--bill-muted); font-size: 14px; line-height: 1.65; }
+.bill-receipt { margin-top: 8px; background: var(--bill-sheet); border: 1px solid var(--bill-rule); border-bottom: 3px dotted var(--bill-green); box-shadow: 2px 3px 0 var(--bill-wash); }
+.bill-receipt summary { padding: 14px; cursor: pointer; }
+.bill-receipt-rows li > span { display: grid; gap: 3px; min-width: 0; overflow-wrap: anywhere; }
+.bill-receipt small { color: var(--bill-muted); font-size: 12px; }
+.bill-receipt-body { display: grid; gap: 12px; padding: 0 14px 14px; }
+.bill-receipt-rows { list-style: none; padding: 0; margin: 0; border-block: 1px dashed var(--bill-rule); max-height: 19rem; overflow: auto; }
+.bill-receipt-rows li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; padding-block: 8px; font-size: 14px; }
+.bill-receipt-rows li + li { border-top: 1px dashed var(--bill-rule); }
 .bill-upload { margin-top: 22px; }
 .bill-name { margin-top: 14px !important; color: var(--bill-muted); overflow-wrap: anywhere; font-size: 13px; }
 .bill-alert { padding: 10px 12px; margin-top: 14px !important; border-left: 2px solid currentColor; color: var(--bill-caution); background: #f6ecdb; overflow-wrap: anywhere; font-size: 14px; line-height: 1.45; }
@@ -189,13 +197,15 @@
 }
 .bill-add-tag input { font-size: 16px; }
 .bill-batches { display: grid; gap: 8px; margin-bottom: 18px; }
-.bill-batches > button {
+.bill-batches > button, .bill-batch-entry > button:first-child {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
   text-align: left; padding: 10px 12px; min-height: 54px;
   border: 1px solid var(--bill-rule); border-radius: 6px; background: var(--bill-sheet);
 }
-.bill-batches > button > span:first-child { display: grid; min-width: 0; overflow-wrap: anywhere; }
-.bill-batches > button > span:last-child { display: flex; align-items: center; gap: 5px; white-space: nowrap; color: var(--bill-green); }
+.bill-batch-entry { display: grid; gap: 2px; }
+.bill-batch-entry > .bill-text-action { justify-self: end; }
+.bill-batch-entry > button:first-child > span:first-child { display: grid; min-width: 0; overflow-wrap: anywhere; }
+.bill-batch-entry > button:first-child > span:last-child { display: flex; align-items: center; gap: 5px; white-space: nowrap; color: var(--bill-green); }
 .bill-sheet-scrim { position: absolute; z-index: 1; inset: 0; display: flex; align-items: end; justify-content: center; background: #222d2575; }
 .bill-edit {
   box-sizing: border-box;

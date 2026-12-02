@@ -186,6 +186,13 @@ export async function addImportedTransactionToLedger(transaction: Transaction): 
             const { transactions } = fetchLocalData();
             const existing = transactions.find((item: Transaction) => item.id === transaction.id);
             if (existing) return { transaction: existing, inserted: false };
+            const incomingIds = new Set(transaction.bill_source_ids ?? [transaction.id]);
+            const overlap = transactions.find((item: Transaction) =>
+                incomingIds.has(item.id) || item.bill_source_ids?.some(id => incomingIds.has(id)));
+            if (overlap) {
+                if (!transaction.bill_source_ids) return { transaction: overlap, inserted: false };
+                throw { code: 'PT422' };
+            }
             localStorage.setItem(LOCAL_KEYS.TRANSACTIONS, JSON.stringify([transaction, ...transactions]));
             return { transaction, inserted: true };
         });

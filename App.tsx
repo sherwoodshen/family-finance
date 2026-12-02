@@ -238,7 +238,7 @@ const App: React.FC = () => {
     }
 
     const result = await addImportedTransactionToLedger(billItemToTransaction(item, currentUser));
-    setTransactions(previous => [result.transaction, ...previous.filter(transaction => transaction.id !== item.id)]);
+    setTransactions(previous => [result.transaction, ...previous.filter(transaction => transaction.id !== result.transaction.id)]);
     return result;
   };
 
