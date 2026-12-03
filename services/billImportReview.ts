@@ -166,8 +166,29 @@ function buildLearningIndex(transactions: Transaction[]) {
   return index;
 }
 
+function preferredExpenseClassification(draft: BillDraft): [string, string] | undefined {
+  if (draft.type !== 'expense') return;
+  const details = [draft.merchant, draft.description, draft.providerCategory].join(' ').normalize('NFKC');
+  const merchant = draft.merchant.normalize('NFKC');
+  if (/江苏交通一卡通有限公司/.test(details)) return ['交通费', '公交卡'];
+  if (/\btesla\b|特斯拉/i.test(merchant) && draft.amountCents >= 800 && draft.amountCents <= 1000
+    && !/超充|充电|supercharg|停车|保险|保养/i.test(details)) return ['tesla', '每月会员'];
+  if (/哈啰|哈罗|美团|青桔|滴滴|松果|摩拜|小蓝|hello\s*bike/i.test(details)
+    && /单车|骑行|共享自行车/.test(details)
+    && !/网约车|顺风车|出租车|打车/.test(details)) return ['交通费', '共享单车'];
+  if (/\b(?:deep[\s-]*seek|chat[\s-]*gpt|codex|gemini|open[\s-]*ai)\b/i.test(details)
+    || (/\bgoogle\b/i.test(merchant) && !/youtube|google\s*(?:cloud|ads|play|one|storage)|云存储|广告/i.test(details))) {
+    return ['app会员', 'agent'];
+  }
+}
+
 export function suggestBillClassification(draft: BillDraft, categories: CategoryItem[], transactions: Transaction[], history = buildLearningIndex(transactions)): Pick<BillReviewItem, 'category' | 'tags' | 'classificationConflict'> {
   const choices = categories.filter(category => category.type === draft.type);
+  const preferred = preferredExpenseClassification(draft);
+  if (preferred) {
+    const choice = choices.find(category => category.name === preferred[0] && category.subTags?.includes(preferred[1]));
+    if (choice) return { category: choice.name, tags: [preferred[1]], classificationConflict: false };
+  }
   const details = [draft.merchant, draft.description, draft.providerCategory].join(' ');
   const matches = (history.get(learningKey(draft.type, draft.merchant, draft.description)) ?? []).flatMap(entry => {
     const choice = choices.find(category => category.name === entry.category);
