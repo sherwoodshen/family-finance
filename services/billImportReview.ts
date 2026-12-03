@@ -4,6 +4,7 @@ import { v4 as uuidv4, v5 as uuidv5 } from 'uuid';
 
 const categoryRules: [string, RegExp][] = [
   ['咖啡豆', /咖啡豆/],
+  ['家庭保洁', /家庭保洁/],
   ['旅游出行', /酒店|民宿|机票|火车票|景区门票|旅游度假/],
   ['交通费', /公交|地铁|打车|网约车|滴滴|高德打车|曹操出行|出租车/],
   ['交通费', /停车费|停车缴费|停车场|停车支付/],
@@ -166,19 +167,37 @@ function buildLearningIndex(transactions: Transaction[]) {
   return index;
 }
 
-function preferredExpenseClassification(draft: BillDraft): [string, string] | undefined {
+const MILK_TEA_BRANDS = /一点点|1点点|1點點|霸王茶姬|\bchagee\b|coco\s*都可|都可茶饮|喜茶|\bheytea\b|奈雪(?:的茶)?|\bnayuki\b|茶百道|\bchapanda\b|古茗|\bgoodme\b|蜜雪冰城|\bmixue\b|沪上阿姨|茶颜悦色|书亦烧仙草|乐乐茶|\blelecha\b|阿嬷手作|茉莉奶白|爷爷不泡茶|去茶山|茶话弄|茶理宜世|七分甜|益禾堂|甜啦啦|贡茶|桂桂茶|煲珠公|裕莲茶楼|柠季|\blinlee\b|林里(?:手打)?柠檬茶|茉酸奶|卡旺卡|茶乙己|百分茶|眷茶|伏小桃|伏见桃山|大卡司|快乐柠檬|鹿角巷|厝内小眷村|本宫的茶|巡茶|茶救星球|丘大叔|淡马茶坊|东方墨兰|野萃山|马伍旺|椿风|鲜芋仙|\barteasg\b|\bkoi\s*(?:th[eé]|奶茶|茶饮)\b/i;
+const COCO_EXCLUDE = /香奈儿|chanel|香水|护肤|美妆|彩妆|壱番屋|壹番屋|咖喱|可可|coconut|椰子水|生椰|酒店|民宿/i;
+const MILK_TEA_NON_DRINK = /服装|衣裤|鞋靴|优衣库|连衣裙|外套|毛衣|卫衣|口红|眼影|指甲油/;
+
+function isMilkTeaBill(details: string) {
+  if (MILK_TEA_BRANDS.test(details)) return true;
+  if (/\bcoco\b/i.test(details) && !COCO_EXCLUDE.test(details)) return true;
+  return /奶茶(?!色)/.test(details) && !MILK_TEA_NON_DRINK.test(details);
+}
+
+interface PreferredClassification {
+  category: string;
+  tags: string[];
+  requireSubTags?: boolean;
+}
+
+function preferredExpenseClassification(draft: BillDraft): PreferredClassification | undefined {
   if (draft.type !== 'expense') return;
   const details = [draft.merchant, draft.description, draft.providerCategory].join(' ').normalize('NFKC');
   const merchant = draft.merchant.normalize('NFKC');
-  if (/江苏交通一卡通有限公司/.test(details)) return ['交通费', '公交卡'];
+  if (/家庭保洁/.test(details)) return { category: '家庭保洁', tags: [] };
+  if (isMilkTeaBill(details)) return { category: '日常饮食', tags: ['奶茶'] };
+  if (/江苏交通一卡通有限公司/.test(details)) return { category: '交通费', tags: ['公交卡'], requireSubTags: true };
   if (/\btesla\b|特斯拉/i.test(merchant) && draft.amountCents >= 800 && draft.amountCents <= 1000
-    && !/超充|充电|supercharg|停车|保险|保养/i.test(details)) return ['tesla', '每月会员'];
+    && !/超充|充电|supercharg|停车|保险|保养/i.test(details)) return { category: 'tesla', tags: ['每月会员'], requireSubTags: true };
   if (/哈啰|哈罗|美团|青桔|滴滴|松果|摩拜|小蓝|hello\s*bike/i.test(details)
     && /单车|骑行|共享自行车/.test(details)
-    && !/网约车|顺风车|出租车|打车/.test(details)) return ['交通费', '共享单车'];
+    && !/网约车|顺风车|出租车|打车/.test(details)) return { category: '交通费', tags: ['共享单车'], requireSubTags: true };
   if (/\b(?:deep[\s-]*seek|chat[\s-]*gpt|codex|gemini|open[\s-]*ai)\b/i.test(details)
     || (/\bgoogle\b/i.test(merchant) && !/youtube|google\s*(?:cloud|ads|play|one|storage)|云存储|广告/i.test(details))) {
-    return ['app会员', 'agent'];
+    return { category: 'app会员', tags: ['agent'], requireSubTags: true };
   }
 }
 
@@ -186,8 +205,9 @@ export function suggestBillClassification(draft: BillDraft, categories: Category
   const choices = categories.filter(category => category.type === draft.type);
   const preferred = preferredExpenseClassification(draft);
   if (preferred) {
-    const choice = choices.find(category => category.name === preferred[0] && category.subTags?.includes(preferred[1]));
-    if (choice) return { category: choice.name, tags: [preferred[1]], classificationConflict: false };
+    const choice = choices.find(category => category.name === preferred.category
+      && (!preferred.requireSubTags || preferred.tags.every(tag => category.subTags?.includes(tag))));
+    if (choice) return { category: choice.name, tags: preferred.tags, classificationConflict: false };
   }
   const details = [draft.merchant, draft.description, draft.providerCategory].join(' ');
   const matches = (history.get(learningKey(draft.type, draft.merchant, draft.description)) ?? []).flatMap(entry => {

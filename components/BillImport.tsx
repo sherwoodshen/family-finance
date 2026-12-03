@@ -624,7 +624,7 @@ function BillClassification({ item, categories, budgets, disabled, onType, onCat
   const [tagText, setTagText] = useState('');
   const options = categories.filter(category => category.type === item.type);
   const selected = options.find(category => category.name === item.category);
-  const tags = [...new Set(selected?.subTags ?? [])].filter(Boolean);
+  const tags = [...new Set([...(selected?.subTags ?? []), ...item.tags])].filter(Boolean);
   return (
     <section className="bill-classify" aria-label="收支分类与标签">
       <div className="bill-classify-row">
