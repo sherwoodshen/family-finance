@@ -34,6 +34,7 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({ entryMode = 'm
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState('');
   const fileInput = useRef<HTMLInputElement>(null);
+  const formRef = useRef<HTMLFormElement>(null);
   
   // Tags logic
   const [currentTag, setCurrentTag] = useState('');
@@ -57,6 +58,10 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({ entryMode = 'm
   const currentCategoryObj = categories.find(c => c.name === category && c.type === type);
 
   const handleAddTag = (e: React.KeyboardEvent) => {
+    if (e.nativeEvent.isComposing) return;
+    if (e.key === 'Enter') {
+      e.preventDefault();
+    }
     if ((e.key === 'Enter' || e.key === ' ') && currentTag.trim()) {
       e.preventDefault();
       const val = currentTag.trim();
@@ -98,8 +103,8 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({ entryMode = 'm
     }
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const submitForm = async () => {
+    if (!formRef.current?.reportValidity()) return;
     if (saving || recognizing || !date || !category || !Number.isFinite(Number(amount)) || Number(amount) <= 0) return;
     setSaving(true);
     try {
@@ -118,30 +123,39 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({ entryMode = 'm
   const title = initialData ? "编辑账目" : entryMode === 'image' ? "截图记账" : "记一笔";
 
   return (
-    <div role="dialog" aria-modal="true" aria-label={title} className="ledger-entry fixed inset-0 z-50 overflow-y-auto bg-black/30 p-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
-      <GlassCard className="mx-auto w-full max-w-md bg-white/95" title={title}>
-        <form onSubmit={handleSubmit} className="space-y-4">
+    <div role="dialog" aria-modal="true" aria-label={title} className="ledger-entry fixed inset-0 z-50 overflow-y-auto bg-black/45 p-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
+      <GlassCard className="mx-auto w-full max-w-md bg-[#fffefb]" title={title}>
+        <form
+          ref={formRef}
+          onSubmit={(e) => { e.preventDefault(); }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && e.target instanceof HTMLInputElement) {
+              e.preventDefault();
+            }
+          }}
+          className="space-y-4"
+        >
           {!initialData && (
-            <div className="border-b border-gray-200 pb-4">
+            <div className="border-b border-[#e6dfd3] pb-4">
               <input ref={fileInput} type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={e => {
                 const file = e.target.files?.[0];
                 e.target.value = '';
                 if (file) void handleScreenshot(file);
               }} />
               <button type="button" disabled={recognizing || saving} onClick={() => fileInput.current?.click()}
-                className="min-h-12 w-full rounded-xl bg-indigo-50 px-4 py-3 font-medium text-indigo-800 disabled:opacity-60">
+                className="min-h-12 w-full rounded-xl bg-[#faeae2] px-4 py-3 font-medium text-[#c85a32] disabled:opacity-60">
                 {recognizing ? '正在识别截图…' : '选择微信或支付宝账单截图'}
               </button>
             </div>
           )}
-          {message && <p role="status" className="text-sm text-gray-700">{message}</p>}
+          {message && <p role="status" className="text-sm text-[#7b6f63]">{message}</p>}
           {/* Type Toggle */}
-          <div className="flex bg-gray-100/50 p-1 rounded-xl">
+          <div className="flex bg-[#f2ece2] p-1 rounded-xl">
             <button
               type="button"
               onClick={() => setType('expense')}
               className={`flex-1 py-2 rounded-lg flex items-center justify-center gap-2 font-medium transition-all ${
-                type === 'expense' ? 'bg-red-100 text-red-600 shadow-sm' : 'text-gray-500 hover:text-gray-700'
+                type === 'expense' ? 'bg-[#fffefb] text-[#c85a32] shadow-sm' : 'text-[#7b6f63] hover:text-[#2c241e]'
               }`}
             >
               <Minus size={18} /> 支出
@@ -150,7 +164,7 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({ entryMode = 'm
               type="button"
               onClick={() => setType('income')}
               className={`flex-1 py-2 rounded-lg flex items-center justify-center gap-2 font-medium transition-all ${
-                type === 'income' ? 'bg-green-100 text-green-600 shadow-sm' : 'text-gray-500 hover:text-gray-700'
+                type === 'income' ? 'bg-[#fffefb] text-[#4a7c59] shadow-sm' : 'text-[#7b6f63] hover:text-[#2c241e]'
               }`}
             >
               <Plus size={18} /> 收入
@@ -159,7 +173,7 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({ entryMode = 'm
 
           {/* Amount */}
           <div className="relative">
-            <DollarSign className="absolute left-3 top-3 text-gray-500" size={20} />
+            <DollarSign className="absolute left-3 top-3 text-[#7b6f63]" size={20} />
             <input
               type="number"
               inputMode="decimal"
@@ -168,19 +182,19 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({ entryMode = 'm
               placeholder="0.00"
               value={amount}
               onChange={(e) => setAmount(e.target.value)}
-              className="w-full pl-10 pr-4 py-3 bg-white/50 border border-gray-200 rounded-xl focus:ring-2 focus:ring-indigo-300 outline-none text-2xl font-bold text-gray-800"
+              className="w-full pl-10 pr-4 py-3 bg-[#faf7f2] border border-[#e6dfd3] rounded-xl focus:ring-2 focus:ring-[#c85a32]/35 outline-none text-2xl font-bold text-[#2c241e]"
               required
             />
           </div>
 
           {/* Category */}
           <div className="relative">
-             <Tag className="absolute left-3 top-3.5 text-gray-500" size={18} />
+             <Tag className="absolute left-3 top-3.5 text-[#7b6f63]" size={18} />
              <select
                value={category}
                required
                onChange={(e) => setCategory(e.target.value)}
-               className="w-full pl-10 pr-4 py-3 bg-white/50 border border-gray-200 rounded-xl focus:ring-2 focus:ring-indigo-300 outline-none appearance-none"
+               className="w-full pl-10 pr-4 py-3 bg-[#faf7f2] border border-[#e6dfd3] rounded-xl focus:ring-2 focus:ring-[#c85a32]/35 outline-none appearance-none text-[#2c241e]"
              >
                <option value="">选择分类</option>
                {retiredCategory && <option value={retiredCategory}>{retiredCategory}（已移除）</option>}
@@ -190,23 +204,23 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({ entryMode = 'm
 
           {/* Tags */}
           <div className="relative">
-             <Hash className="absolute left-3 top-3.5 text-gray-500" size={18} />
+             <Hash className="absolute left-3 top-3.5 text-[#7b6f63]" size={18} />
              <input
                type="text"
                placeholder="添加标签 (按回车确认)"
                value={currentTag}
                onChange={(e) => setCurrentTag(e.target.value)}
                onKeyDown={handleAddTag}
-               className="w-full pl-10 pr-4 py-3 bg-white/50 border border-gray-200 rounded-xl focus:ring-2 focus:ring-indigo-300 outline-none"
+               className="w-full pl-10 pr-4 py-3 bg-[#faf7f2] border border-[#e6dfd3] rounded-xl focus:ring-2 focus:ring-[#c85a32]/35 outline-none text-[#2c241e]"
              />
              
              {/* Selected Tags */}
              {tags.length > 0 && (
                <div className="flex flex-wrap gap-2 mt-2 px-1">
                  {tags.map(tag => (
-                   <span key={tag} className="bg-indigo-100 text-indigo-700 text-xs px-2 py-1 rounded-full flex items-center gap-1">
+                   <span key={tag} className="bg-[#faeae2] text-[#c85a32] font-medium text-xs px-2.5 py-1 rounded-full flex items-center gap-1">
                      #{tag}
-                     <button type="button" onClick={() => removeTag(tag)} className="hover:text-indigo-900"><X size={12}/></button>
+                     <button type="button" onClick={() => removeTag(tag)} className="hover:text-[#9e3d21]"><X size={12}/></button>
                    </span>
                  ))}
                </div>
@@ -215,7 +229,7 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({ entryMode = 'm
              {/* Available/Suggested Tags from Category */}
              {currentCategoryObj?.subTags && currentCategoryObj.subTags.length > 0 && (
                  <div className="mt-3 px-1">
-                    <p className="text-[10px] text-gray-400 mb-1.5 ml-1">常用标签:</p>
+                    <p className="text-[10px] text-[#7b6f63] mb-1.5 ml-1">常用标签:</p>
                     <div className="flex flex-wrap gap-2">
                         {currentCategoryObj.subTags.filter(t => !tags.includes(t)).map(tag => (
                              <button
@@ -224,13 +238,13 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({ entryMode = 'm
                                 onClick={() => {
                                     setTags([...tags, tag]);
                                 }}
-                                className="text-xs px-2.5 py-1 rounded-full bg-white border border-gray-200 text-gray-600 hover:border-indigo-300 hover:text-indigo-600 transition-all"
+                                className="text-xs px-2.5 py-1 rounded-full bg-[#faf7f2] border border-[#e6dfd3] text-[#7b6f63] hover:border-[#c85a32] hover:text-[#c85a32] transition-all"
                              >
                                 #{tag}
                              </button>
                         ))}
                          {currentCategoryObj.subTags.filter(t => !tags.includes(t)).length === 0 && (
-                            <span className="text-[10px] text-gray-300 italic pl-1">暂无更多标签</span>
+                            <span className="text-[10px] text-[#7b6f63]/70 italic pl-1">暂无更多标签</span>
                          )}
                     </div>
                  </div>
@@ -239,30 +253,30 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({ entryMode = 'm
 
           {/* Date */}
           <div className="relative">
-            <Calendar className="absolute left-3 top-3.5 text-gray-500" size={18} />
+            <Calendar className="absolute left-3 top-3.5 text-[#7b6f63]" size={18} />
             <input
               type="date"
               value={date}
               onChange={(e) => setDate(e.target.value)}
-              className="w-full pl-10 pr-4 py-3 bg-white/50 border border-gray-200 rounded-xl focus:ring-2 focus:ring-indigo-300 outline-none"
+              className="w-full pl-10 pr-4 py-3 bg-[#faf7f2] border border-[#e6dfd3] rounded-xl focus:ring-2 focus:ring-[#c85a32]/35 outline-none text-[#2c241e]"
               required
             />
           </div>
 
           {/* Description */}
-          {!initialData && <label className="flex items-center justify-between gap-3 text-sm text-gray-700">
+          {!initialData && <label className="flex items-center justify-between gap-3 text-sm text-[#7b6f63]">
             交易时间（可选）
             <input type="time" step="1" value={paymentTime} onChange={e => setPaymentTime(e.target.value)}
-              className="min-h-11 rounded-lg border border-gray-200 px-3 text-base" />
+              className="min-h-11 rounded-xl border border-[#e6dfd3] bg-[#faf7f2] px-3 text-base text-[#2c241e]" />
           </label>}
            <div className="relative">
-            <FileText className="absolute left-3 top-3.5 text-gray-500" size={18} />
+            <FileText className="absolute left-3 top-3.5 text-[#7b6f63]" size={18} />
             <input
               type="text"
               placeholder="备注 (可选)"
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              className="w-full pl-10 pr-4 py-3 bg-white/50 border border-gray-200 rounded-xl focus:ring-2 focus:ring-indigo-300 outline-none"
+              className="w-full pl-10 pr-4 py-3 bg-[#faf7f2] border border-[#e6dfd3] rounded-xl focus:ring-2 focus:ring-[#c85a32]/35 outline-none text-[#2c241e]"
             />
           </div>
 
@@ -271,14 +285,15 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({ entryMode = 'm
               type="button"
               onClick={onClose}
               disabled={recognizing || saving}
-              className="flex-1 py-3 bg-gray-200/50 hover:bg-gray-300/50 text-gray-700 rounded-xl font-medium transition-colors"
+              className="flex-1 py-3 bg-[#f2ece2] hover:bg-[#e8e0d2] text-[#2c241e] rounded-xl font-medium transition-colors"
             >
               取消
             </button>
             <button
-              type="submit"
+              type="button"
+              onClick={() => void submitForm()}
               disabled={recognizing || saving}
-              className="flex-1 py-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-medium transition-colors shadow-lg shadow-indigo-500/30"
+              className="flex-1 py-3 bg-[#243d30] hover:bg-[#182b21] text-[#fffefb] rounded-xl font-medium transition-colors shadow-md"
             >
               {saving ? '保存中…' : initialData ? '更新' : '确认入账'}
             </button>

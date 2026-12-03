@@ -276,16 +276,16 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   };
 
   return (
-    <div className="ledger-settings fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-3" role="dialog" aria-modal="true" aria-label="账本设置">
-      <GlassCard className="w-full max-w-3xl bg-white/95" title="账本设置">
-        <div className="flex gap-2 mb-4 border-b border-gray-200 pb-1 overflow-x-auto">
+    <div className="ledger-settings fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-3" role="dialog" aria-modal="true" aria-label="账本设置">
+      <GlassCard className="w-full max-w-3xl bg-[#fffefb]" title="账本设置">
+        <div className="flex gap-2 mb-4 border-b border-[#e6dfd3] pb-1 overflow-x-auto">
           {(['budgets', 'categories', 'data'] as Tab[]).map((tab) => (
             <button 
               key={tab}
               disabled={isSaving}
               onClick={() => { setActiveTab(tab); setBudgetCategoryFlow(false); setSettingsError(''); }}
               className={`px-4 py-2 rounded-t-lg font-medium transition-colors whitespace-nowrap ${
-                activeTab === tab ? 'bg-indigo-100 text-indigo-700 border-b-2 border-indigo-600' : 'text-gray-500 hover:bg-gray-100'
+                activeTab === tab ? 'bg-[#faeae2] text-[#c85a32] border-b-2 border-[#c85a32]' : 'text-[#7b6f63] hover:bg-[#faf7f2]'
               }`}
             >
               {tab === 'budgets' ? '年度预算' : tab === 'categories' ? '分类管理' : '数据管理'}
@@ -297,15 +297,15 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
         <fieldset ref={settingsScroll} disabled={isSaving} className="ledger-settings-body overflow-y-auto pr-1 custom-scrollbar">
           {activeTab === 'budgets' && (
             <div className="space-y-3">
-              <div className="flex flex-wrap gap-2 p-3 bg-indigo-50 rounded-lg border border-gray-200 items-center">
-                 <select aria-label="选择要添加预算的分类" value={selectedCategoryToAdd} onChange={(e) => setSelectedCategoryToAdd(e.target.value)} className="min-w-0 flex-1 px-2 bg-white border border-gray-200 rounded-lg">
+              <div className="flex flex-wrap gap-2 p-3 bg-[#faf7f2] rounded-xl border border-[#e6dfd3] items-center">
+                 <select aria-label="选择要添加预算的分类" value={selectedCategoryToAdd} onChange={(e) => setSelectedCategoryToAdd(e.target.value)} className="min-w-0 flex-1 px-2 bg-[#fffefb] border border-[#e6dfd3] rounded-lg text-[#2c241e]">
                     <option value="">选择已有分类添加预算...</option>
                     {localCategories.filter(c => c.type === 'expense' && !localBudgets.some(b => b.category === c.name)).map(c => (
                         <option key={c.id} value={c.name}>{c.name}</option>
                     ))}
                  </select>
-                 <button onClick={addBudgetForCategory} disabled={!selectedCategoryToAdd} className="px-3 bg-indigo-600 text-white rounded-lg disabled:opacity-50">添加预算</button>
-                 <button className="w-full text-left text-sm text-indigo-800" onClick={() => {
+                 <button onClick={addBudgetForCategory} disabled={!selectedCategoryToAdd} className="px-3 bg-[#243d30] text-[#fffefb] rounded-lg disabled:opacity-50">添加预算</button>
+                 <button className="w-full text-left text-sm text-[#c85a32] font-medium" onClick={() => {
                    setSettingsError(''); setBudgetCategoryFlow(true); setActiveCategoryType('expense'); setActiveTab('categories');
                  }}>＋ 新建分类并添加预算</button>
               </div>
@@ -361,7 +361,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                 </div>}
                 <form className="flex flex-1 gap-2" onSubmit={e => { e.preventDefault(); addCategory(); }}>
                    <input type="text" aria-label="新分类名称" placeholder={budgetCategoryFlow ? '新支出分类名称' : '新分类名称'} maxLength={40} value={newCatName} onChange={(e) => setNewCatName(e.target.value)} className="w-full min-w-0 px-2 bg-white border border-gray-200 rounded-lg"/>
-                   <button type="submit" disabled={!newCatName.trim()} className="shrink-0 px-3 bg-indigo-600 text-white rounded-md disabled:opacity-50">{budgetCategoryFlow ? '创建并添加预算' : '添加分类'}</button>
+                   <button type="submit" disabled={!newCatName.trim()} className="shrink-0 px-3 bg-[#243d30] text-white rounded-md disabled:opacity-50">{budgetCategoryFlow ? '创建并添加预算' : '添加分类'}</button>
                 </form>
               </div>
               <div className="space-y-2">
@@ -394,7 +394,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                      </div>
                      {tagEdit?.categoryId === cat.id && <form className="mt-2 flex gap-2" onSubmit={e => { e.preventDefault(); renameSubTag(); }}>
                        <input aria-label="标签名称" maxLength={30} value={tagEdit.value} onChange={e => setTagEdit({ ...tagEdit, value: e.target.value })} className="min-w-0 flex-1 border border-gray-200 px-2 rounded-md"/>
-                       <button type="submit" disabled={!tagEdit.value.trim()} className="px-2 text-indigo-800">确认改名</button>
+                       <button type="submit" disabled={!tagEdit.value.trim()} className="px-2 text-[#c85a32] font-medium">确认改名</button>
                        <button type="button" className="px-2" onClick={() => setTagEdit(null)}>取消</button>
                      </form>}
                   </div>
@@ -406,8 +406,8 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
           {activeTab === 'data' && (
             <div className="space-y-6">
                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div onClick={exportTransactions} className="p-6 bg-white border border-gray-200 rounded-2xl flex flex-col items-center gap-3 cursor-pointer hover:border-indigo-300 hover:shadow-lg hover:shadow-indigo-500/10 transition-all group">
-                    <div className="p-3 bg-indigo-50 rounded-xl text-indigo-600 group-hover:bg-indigo-600 group-hover:text-white transition-all"><Download size={24} /></div>
+                  <div onClick={exportTransactions} className="p-6 bg-white border border-gray-200 rounded-2xl flex flex-col items-center gap-3 cursor-pointer hover:border-[#c85a32]/50 hover:shadow-md transition-all group">
+                    <div className="p-3 bg-[#faeae2] rounded-xl text-[#c85a32] group-hover:bg-[#243d30] group-hover:text-[#fffefb] transition-all"><Download size={24} /></div>
                     <span className="font-medium text-gray-700">导出数据 (Excel)</span>
                   </div>
                   <div onClick={() => fileInputRef.current?.click()} className="p-6 bg-white border border-gray-200 rounded-2xl flex flex-col items-center gap-3 cursor-pointer hover:border-green-300 hover:shadow-lg hover:shadow-green-500/10 transition-all group">
@@ -431,9 +431,9 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
           )}
         </fieldset>
 
-        <div className="pt-4 mt-2 border-t border-gray-200 flex justify-end gap-3 shrink-0">
-           <button onClick={onClose} disabled={isSaving} className="px-5 py-2.5 text-gray-600 font-medium hover:bg-gray-100 rounded-xl disabled:opacity-50 transition-all">取消</button>
-           <button onClick={handleSaveAll} disabled={isSaving} className="px-6 py-2.5 bg-indigo-600 text-white rounded-xl font-medium hover:bg-indigo-700 shadow-lg flex items-center gap-2 disabled:bg-indigo-400 transition-all min-w-[120px] justify-center active:scale-95">
+        <div className="pt-4 mt-2 border-t border-[#e6dfd3] flex justify-end gap-3 shrink-0">
+           <button onClick={onClose} disabled={isSaving} className="px-5 py-2.5 text-[#7b6f63] font-medium hover:bg-[#faf7f2] rounded-xl disabled:opacity-50 transition-all">取消</button>
+           <button onClick={handleSaveAll} disabled={isSaving} className="px-6 py-2.5 bg-[#243d30] text-[#fffefb] rounded-xl font-medium hover:bg-[#182b21] shadow-md flex items-center gap-2 disabled:opacity-50 transition-all min-w-[120px] justify-center active:scale-95">
                {isSaving ? <><Loader2 size={18} className="animate-spin" /> 保存中...</> : <><Save size={18} /> 保存更改</>}
            </button>
         </div>

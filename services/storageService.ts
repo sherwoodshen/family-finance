@@ -26,6 +26,27 @@ async function fetchCloudTransactions(): Promise<Transaction[]> {
 
 export const fetchAllData = async () => {
     if (!isSupabaseConfigured()) {
+        if (!isPhonePreview()) return fetchLocalData();
+        try {
+            const response = await fetch('./preview-categories.local.json', { cache: 'no-store' });
+            if (response.ok && response.headers.get('content-type')?.includes('application/json')) {
+                const snapshot: { revision: string; expenses: CategoryItem[]; budgetRevision?: string; budgets?: Budget[] } = await response.json();
+                if (snapshot.revision && Array.isArray(snapshot.expenses)) {
+                    if (snapshot.budgetRevision && Array.isArray(snapshot.budgets)
+                        && localStorage.getItem(PREVIEW_BUDGET_REVISION) !== snapshot.budgetRevision) {
+                        localStorage.setItem(PREVIEW_BUDGETS, JSON.stringify(snapshot.budgets));
+                        localStorage.setItem(PREVIEW_BUDGET_REVISION, snapshot.budgetRevision);
+                    }
+                    if (localStorage.getItem(PREVIEW_CATEGORY_REVISION) !== snapshot.revision) {
+                        const income = fetchLocalData().categories.filter((item: CategoryItem) => item.type === 'income');
+                        localStorage.setItem(PREVIEW_CATEGORIES, JSON.stringify([...snapshot.expenses, ...income]));
+                        localStorage.setItem(PREVIEW_CATEGORY_REVISION, snapshot.revision);
+                    }
+                }
+            }
+        } catch {
+            // A missing local snapshot must not prevent the preview from opening.
+        }
         return fetchLocalData();
     }
 
@@ -61,10 +82,18 @@ export const fetchAllData = async () => {
     }
 };
 
+const PREVIEW_CATEGORIES = 'whf_preview_categories';
+const PREVIEW_CATEGORY_REVISION = 'whf_preview_category_revision';
+const PREVIEW_BUDGETS = 'whf_preview_budgets';
+const PREVIEW_BUDGET_REVISION = 'whf_preview_budget_revision';
+const isPhonePreview = () => new URLSearchParams(window.location.search).get('phonePreview') === '1';
+
 const fetchLocalData = () => {
     const tx = JSON.parse(localStorage.getItem(LOCAL_KEYS.TRANSACTIONS) || '[]');
-    const bg = JSON.parse(localStorage.getItem(LOCAL_KEYS.BUDGETS) || JSON.stringify(DEFAULT_BUDGETS));
-    const cat = JSON.parse(localStorage.getItem(LOCAL_KEYS.CATEGORIES) || JSON.stringify(INITIAL_CATEGORIES));
+    const bg = JSON.parse((isPhonePreview() && localStorage.getItem(PREVIEW_BUDGETS))
+        || localStorage.getItem(LOCAL_KEYS.BUDGETS) || JSON.stringify(DEFAULT_BUDGETS));
+    const cat = JSON.parse((isPhonePreview() && localStorage.getItem(PREVIEW_CATEGORIES))
+        || localStorage.getItem(LOCAL_KEYS.CATEGORIES) || JSON.stringify(INITIAL_CATEGORIES));
     const mem = JSON.parse(localStorage.getItem(LOCAL_KEYS.MEMBERS) || '[]');
     return { transactions: tx, budgets: bg, categories: cat, members: mem };
 };
@@ -78,7 +107,7 @@ async function writeLocalTransactions<T>(write: () => T): Promise<T> {
 
 export const saveBudgetsToCloud = async (budgets: Budget[], removed: string[] = []) => {
     if (!isSupabaseConfigured()) {
-        localStorage.setItem(LOCAL_KEYS.BUDGETS, JSON.stringify(budgets));
+        localStorage.setItem(isPhonePreview() ? PREVIEW_BUDGETS : LOCAL_KEYS.BUDGETS, JSON.stringify(budgets));
         return;
     }
     if (budgets.length) {
@@ -95,7 +124,7 @@ export const saveBudgetsToCloud = async (budgets: Budget[], removed: string[] = 
 
 export const saveCategoriesToCloud = async (categories: CategoryItem[], removed: string[] = []) => {
     if (!isSupabaseConfigured()) {
-        localStorage.setItem(LOCAL_KEYS.CATEGORIES, JSON.stringify(categories));
+        localStorage.setItem(isPhonePreview() ? PREVIEW_CATEGORIES : LOCAL_KEYS.CATEGORIES, JSON.stringify(categories));
         return;
     }
     

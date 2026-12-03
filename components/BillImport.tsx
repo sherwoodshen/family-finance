@@ -22,6 +22,8 @@ interface BillImportProps {
   onCloudTransactions: (added: Transaction[], removed: string[]) => void;
   onAddTag: (categoryId: string, tag: string) => Promise<void>;
   onClose: () => void;
+  onPendingChange?: () => void;
+  initialMode?: 'pending' | 'upload';
 }
 
 type Screen = 'picker' | 'mapping' | 'summary' | 'review' | 'finish' | 'reorganize';
@@ -59,7 +61,7 @@ function getPendingBatches(batches: BillSession[], categories: CategoryItem[], t
   }) })).filter(batch => batch.items.some(item => item.decision === 'pending'));
 }
 
-export function BillImport({ memberId, categories, budgets, transactions, onSave, onUndoSave, onCloudTransactions, onAddTag, onClose }: BillImportProps) {
+export function BillImport({ memberId, categories, budgets, transactions, onSave, onUndoSave, onCloudTransactions, onAddTag, onClose, onPendingChange, initialMode }: BillImportProps) {
   const titleId = useId();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -70,6 +72,7 @@ export function BillImport({ memberId, categories, budgets, transactions, onSave
   categoriesRef.current = categories;
 
   const [screen, setScreen] = useState<Screen>('picker');
+  const [pickerMode, setPickerMode] = useState<'all' | 'pending' | 'upload'>(initialMode ?? 'all');
   const [session, setSession] = useState<BillSession | null>(null);
   const [pendingBatches, setPendingBatches] = useState<BillSession[]>([]);
   const [cloudBatches, setCloudBatches] = useState<BillSession[]>([]);
@@ -174,6 +177,7 @@ export function BillImport({ memberId, categories, budgets, transactions, onSave
       return null;
     }
     setSession(next);
+    onPendingChange?.();
     setRecovery(null);
     if (target) setScreen(target);
     return next;
@@ -194,6 +198,7 @@ export function BillImport({ memberId, categories, budgets, transactions, onSave
     setSession(result.session);
     setCloudBatches(previous => [result.session, ...previous.filter(item => item.id !== batch.id)]
       .filter(item => item.items.some(row => row.decision === 'pending')));
+    onPendingChange?.();
   }
 
   function splitCurrentReceipt() {
@@ -229,13 +234,14 @@ export function BillImport({ memberId, categories, budgets, transactions, onSave
     }, '无法读取账单，请重新选择文件。');
   }
 
-  function resetPicker() {
+  function resetPicker(nextMode?: 'all' | 'pending' | 'upload') {
     setSession(null);
     setFile(null);
     setBankTable(null);
     setPassword('');
     setNeedsPassword(false);
     setError('');
+    if (nextMode) setPickerMode(nextMode);
     setScreen('picker');
   }
 
@@ -250,9 +256,9 @@ export function BillImport({ memberId, categories, budgets, transactions, onSave
 
   function pauseReview() {
     if (!session || recovery) return;
-    if (session.revision !== undefined) { resetPicker(); return; }
+    if (session.revision !== undefined) { resetPicker('pending'); return; }
     void run('progress', async () => {
-      if (await persist(session)) resetPicker();
+      if (await persist(session)) resetPicker('pending');
     }, progressError);
   }
 
@@ -333,9 +339,14 @@ export function BillImport({ memberId, categories, budgets, transactions, onSave
     }, '撤销失败，请重试。');
   }
 
-  const title = actualScreen === 'review' ? '审核账单' : '导入账单';
+  const title = actualScreen === 'review' ? '审核账单'
+    : actualScreen === 'picker' && pickerMode === 'pending' ? '待审账单'
+    : actualScreen === 'picker' && pickerMode === 'upload' ? '导入新账单'
+    : '导入账单';
   const busy = operation !== null;
   const excluded = session ? session.excluded.income + session.excluded.nonExpense + session.excluded.invalid + (session.excluded.friendPay ?? 0) : 0;
+  const showPendingSection = pickerMode === 'all' || pickerMode === 'pending';
+  const showUploadSection = pickerMode === 'all' || pickerMode === 'upload';
 
   return (
     <dialog ref={dialogRef} className="bill-import" aria-labelledby={titleId} onCancel={event => { event.preventDefault(); close(); }}>
@@ -353,7 +364,7 @@ export function BillImport({ memberId, categories, budgets, transactions, onSave
           {loading && <p className="bill-width bill-flow" role="status">正在读取导入进度…</p>}
           {!loading && actualScreen === 'picker' && (
             <div className="bill-width bill-flow">
-              {billCloud && <section className="bill-batches" aria-label="跨设备续审">
+              {showPendingSection && billCloud && <section className="bill-batches" aria-label="跨设备续审">
                 <h2>跨设备续审</h2>
                 {cloudReady ? <>
                   <p className="bill-help">云同步已登录。仅同步审核进度，原文件留在本机。</p>
@@ -395,7 +406,7 @@ export function BillImport({ memberId, categories, budgets, transactions, onSave
                   <button type="submit" className="bill-action bill-primary" disabled={busy}>登录</button>
                 </form>}
               </section>}
-              {visibleBatches.length > 0 && <section className="bill-batches" aria-label="待审核账单">
+              {showPendingSection && visibleBatches.length > 0 && <section className="bill-batches" aria-label="待审核账单">
                 <h2>待审核账单</h2>
                 {visibleBatches.map(batch => <div className="bill-batch-entry" key={batch.id}>
                   <button type="button" disabled={busy} onClick={() => {
@@ -412,32 +423,55 @@ export function BillImport({ memberId, categories, budgets, transactions, onSave
                   }}>按新规则重新整理</button>
                 </div>)}
               </section>}
-              <h2>选择账单文件</h2>
-              <p className="bill-help">微信 XLSX、支付宝 ZIP 或 CSV、银行卡 XLSX 或 CSV。</p>
-              <input ref={fileInput} type="file" hidden accept=".xlsx,.csv,.zip" onChange={event => {
-                const selected = event.currentTarget.files?.[0];
-                event.currentTarget.value = '';
-                if (!selected || working.current) return;
-                setNeedsPassword(false);
-                setPassword('');
-                void openFile(selected);
-              }} />
-              <div className="bill-upload">
-                <button type="button" className="bill-action bill-primary" disabled={busy} onClick={() => fileInput.current?.click()}>
-                  <FileUp size={19} />{operation === 'read' ? '正在读取账单…' : '从手机选择文件'}
-                </button>
-              </div>
-              {file && <p className="bill-name">{file.name}</p>}
-              {needsPassword && file && (
-                <form className="bill-fields" onSubmit={event => { event.preventDefault(); void openFile(file, password); }}>
-                  <label className="bill-label">ZIP 解压密码
-                    <input type="password" autoComplete="off" required value={password} onChange={event => setPassword(event.target.value)} disabled={busy} />
-                  </label>
-                  <button className="bill-action" type="submit" disabled={busy || !password}>解压并识别</button>
-                </form>
+              {pickerMode === 'pending' && visibleBatches.length === 0 && (
+                <section className="bill-batches" aria-label="暂无待审核账单">
+                  <h2>暂无待审核账单</h2>
+                  <p className="bill-help">目前没有需要继续核对的账单批次。你可以直接导入新的账单文件。</p>
+                  <button type="button" className="bill-action bill-primary" disabled={busy} onClick={() => { setError(''); setPickerMode('upload'); }}>
+                    <FileUp size={18} />去导入新账单
+                  </button>
+                </section>
               )}
-              {error && <p className="bill-alert" role="alert">{error}</p>}
-              {!needsPassword && file && error && <button type="button" className="bill-text-action" disabled={busy} onClick={() => void openFile(file)}>重新读取此文件</button>}
+              {showUploadSection && <>
+                <h2>选择账单文件</h2>
+                <p className="bill-help">微信 XLSX、支付宝 ZIP 或 CSV、银行卡 XLSX 或 CSV。</p>
+                <input ref={fileInput} type="file" hidden accept=".xlsx,.csv,.zip" onChange={event => {
+                  const selected = event.currentTarget.files?.[0];
+                  event.currentTarget.value = '';
+                  if (!selected || working.current) return;
+                  setNeedsPassword(false);
+                  setPassword('');
+                  void openFile(selected);
+                }} />
+                <div className="bill-upload">
+                  <button type="button" className="bill-action bill-primary" disabled={busy} onClick={() => fileInput.current?.click()}>
+                    <FileUp size={19} />{operation === 'read' ? '正在读取账单…' : '从手机选择文件'}
+                  </button>
+                </div>
+                {file && <p className="bill-name">{file.name}</p>}
+                {needsPassword && file && (
+                  <form className="bill-fields" onSubmit={event => { event.preventDefault(); void openFile(file, password); }}>
+                    <label className="bill-label">ZIP 解压密码
+                      <input type="password" autoComplete="off" required value={password} onChange={event => setPassword(event.target.value)} disabled={busy} />
+                    </label>
+                    <button className="bill-action" type="submit" disabled={busy || !password}>解压并识别</button>
+                  </form>
+                )}
+                {error && <p className="bill-alert" role="alert">{error}</p>}
+                {!needsPassword && file && error && <button type="button" className="bill-text-action" disabled={busy} onClick={() => void openFile(file)}>重新读取此文件</button>}
+              </>}
+              {pickerMode === 'upload' && (visibleBatches.length > 0 || billCloud) && (
+                <div style={{ marginTop: 18 }}>
+                  <button type="button" className="bill-text-action" disabled={busy} onClick={() => { setError(''); setPickerMode('pending'); }}>
+                    {visibleBatches.length > 0 ? `查看待审核账单（${visibleBatches.length} 批）` : '跨设备续审 / 登录云同步'}
+                  </button>
+                </div>
+              )}
+              {pickerMode === 'pending' && visibleBatches.length > 0 && (
+                <button type="button" className="bill-text-action" disabled={busy} onClick={() => { setError(''); setPickerMode('upload'); }}>
+                  改为导入新账单文件
+                </button>
+              )}
             </div>
           )}
           {actualScreen === 'mapping' && bankTable && (
@@ -452,7 +486,7 @@ export function BillImport({ memberId, categories, budgets, transactions, onSave
                 }, '无法按所选列读取银行卡账单。');
               }} />
               {error && <p className="bill-alert" role="alert">{error}</p>}
-              <button type="button" className="bill-text-action" disabled={busy} onClick={resetPicker}>选其他文件</button>
+              <button type="button" className="bill-text-action" disabled={busy} onClick={() => resetPicker('upload')}>选其他文件</button>
             </div>
           )}
           {session && counts && reorganized && (
@@ -543,7 +577,7 @@ export function BillImport({ memberId, categories, budgets, transactions, onSave
             <button type="button" className="bill-action bill-primary" disabled={busy} onClick={() => void run('progress', async () => {
               await persist(reorganized, 'summary');
             }, progressError)}>确认重新整理</button>
-            <button type="button" className="bill-text-action" disabled={busy} onClick={resetPicker}>取消</button>
+            <button type="button" className="bill-text-action" disabled={busy} onClick={() => resetPicker('pending')}>取消</button>
           </div></footer>
         ) : actualScreen === 'review' && current ? (
           <footer className="bill-footer"><div className="bill-width bill-review-actions">
@@ -558,7 +592,7 @@ export function BillImport({ memberId, categories, budgets, transactions, onSave
             {actualScreen === 'summary' && counts.pending > 0
               ? <button type="button" className="bill-action bill-primary" disabled={busy} onClick={() => { setError(''); setScreen('review'); }}>开始审核<ArrowRight size={19} /></button>
               : <button type="button" className="bill-action bill-primary" onClick={onClose}><Check size={19} />返回账本</button>}
-            <button type="button" className="bill-text-action" onClick={resetPicker}>选其他文件</button>
+            <button type="button" className="bill-text-action" onClick={() => resetPicker('upload')}>选其他文件</button>
           </div></footer>
         )}
       </div>
